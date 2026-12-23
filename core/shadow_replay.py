@@ -412,11 +412,12 @@ def _no_durability(active):
 
 
 def replay(dirs, profiles=PROFILES, max_files=2000, max_calls=200000, max_seconds=600, observe=None, agent_config_dir=None,
-           classification_only=True, since=None, until=None, fsync=False, progress_every=0, progress_out=None, extra_read_roots=()):
+           classification_only=True, since=None, until=None, fsync=False, progress_every=0, progress_out=None, extra_read_roots=(),
+           bash_coverage=False):
     """-> the output document (dict). `since`/`until`: inclusive UTC dates `YYYY-MM-DD` of the line timestamps (ValueError if malformed or
     since > until). `fsync`: keep the durability syscalls on the throwaway log (default off). `progress_every` N > 0: a counts-only line to
     `progress_out` (default stderr) every N calls per profile. `agent_config_dir`: name of the per-user agent config dir under HOME (rebased, never opened) so writes
-    to it hit the protected-resource rule; supplied by the CLI. `extra_read_roots`: patterns for the `fixed_sample` roots mode of read_cause_by_roots_mode (never printed). `observe(profile, call, ctx, decision)` is a test seam, never used by the CLI."""
+    to it hit the protected-resource rule; supplied by the CLI. `extra_read_roots`: patterns for the `fixed_sample` roots mode of read_cause_by_roots_mode (never printed). `bash_coverage`: add the `bash_coverage` block (the offline Bash mapper, core/shadow_bash_map.py). `observe(profile, call, ctx, decision)` is a test seam, never used by the CLI."""
     t0 = time.monotonic()
     since = parse_date(since) if since is not None else None
     until = parse_date(until) if until is not None else None
@@ -429,7 +430,7 @@ def replay(dirs, profiles=PROFILES, max_files=2000, max_calls=200000, max_second
     try:
         with _skip_deployment_check(classification_only), _no_durability(not fsync):
             doc = _replay(dirs, tuple(profiles), max_files, max_calls, max_seconds, observe, t0, reg, ep, tmp, agent_config_dir,
-                          (since, until), (progress_every or 0), progress_out, extra_read_roots)
+                          (since, until), (progress_every or 0), progress_out, extra_read_roots, bash_coverage)
         doc["classification_only"] = bool(classification_only)
         doc["fsync"] = bool(fsync)
         return doc
@@ -437,7 +438,7 @@ def replay(dirs, profiles=PROFILES, max_files=2000, max_calls=200000, max_second
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _replay(dirs, profiles, max_files, max_calls, max_seconds, observe, t0, reg, ep, tmp, cfgdir, win=(None, None), prog=0, prog_out=None, extra=()):
+def _replay(dirs, profiles, max_files, max_calls, max_seconds, observe, t0, reg, ep, tmp, cfgdir, win=(None, None), prog=0, prog_out=None, extra=(), bash_coverage=False):
     fs = os.path.join(tmp, "fs")                # never created: every target is absent to decide()
     files = _hash_files(dirs)
     corpus = {"transcript_dirs": list(dirs), "date_min": UNAVAILABLE, "date_max": UNAVAILABLE, "files_seen": len(files), "files_read": 0,
@@ -471,6 +472,7 @@ def _replay(dirs, profiles, max_files, max_calls, max_seconds, observe, t0, reg,
     cbt = {"numerator": 0, "denominator": 0, "not_evaluable": 0, "_num_ext": _Cnt(), "_den_ext": _Cnt()}
     rcm = {p: _new_rcm() for p in profiles}
     exec_resolved = {}
+    bcov = {p: _new_bash_cov() for p in profiles if p != "all"} if bash_coverage else None
     for name, p in sorted(ep["profiles"].items()):
         try:
             exec_resolved[name] = pol._resolve_exe(name, ep, p) is not None
@@ -566,7 +568,7 @@ def _replay(dirs, profiles, max_files, max_calls, max_seconds, observe, t0, reg,
                         continue
                     if uid is not None:
                         s["seen"].add(uid)
-                    _one(b, d, s, ts, dstr, corpus, tools, mapping, bash, hours, sess_hour, prof, profiles, reg, ep, tmp, fs, anchors, observe, cfgdir, cbt, tick, prog, rcm, extra)
+                    _one(b, d, s, ts, dstr, corpus, tools, mapping, bash, hours, sess_hour, prof, profiles, reg, ep, tmp, fs, anchors, observe, cfgdir, cbt, tick, prog, rcm, extra, bcov)
     for sid, s in sessions.items():
         if s["calls"]:
             corpus["sessions_with_calls"] += 1
@@ -582,10 +584,11 @@ def _replay(dirs, profiles, max_files, max_calls, max_seconds, observe, t0, reg,
     doc = _document(corpus, complete, tools, mapping, bash, hours, sess_hour, prof, profiles, sessions, reg, ep, exec_resolved,
                      (max_files, max_calls, max_seconds), time.monotonic() - t0, cbt, rcm, extra)
     doc["coverage"] = {k: cov[k] for k in sorted(cov)}
+    doc["bash_coverage"] = _bash_cov_doc(bcov, reg) if bcov is not None else UNAVAILABLE
     return doc
 
 
-def _one(b, d, s, ts, dstr, corpus, tools, mapping, bash, hours, sess_hour, prof, profiles, reg, ep, tmp, fs, anchors, observe, cfgdir, cbt, tick=None, prog=0, rcm=None, extra=()):
+def _one(b, d, s, ts, dstr, corpus, tools, mapping, bash, hours, sess_hour, prof, profiles, reg, ep, tmp, fs, anchors, observe, cfgdir, cbt, tick=None, prog=0, rcm=None, extra=(), bcov=None):
     name = _name(b.get("name"))
     label = tool_label(name)
     corpus["tool_calls"] += 1
@@ -636,6 +639,8 @@ def _one(b, d, s, ts, dstr, corpus, tools, mapping, bash, hours, sess_hour, prof
             observe(p, call, ctx, dec)
         if rcm is not None:
             _read_modes(call, ctx, p, reg, s["gstate"][p], anchors[p], rcm[p], b, fs, extra)
+        if bcov is not None and label == "Bash" and p in bcov:
+            _bash_cov_add(bcov[p], dec, inp.get("command"), first, p, reg, s["goal"], cwd, fs, ctx, anchors[p])
         st = prof[p]
         st["calls"] += 1
         st["by_outcome"].add(dec["outcome"])
@@ -739,6 +744,59 @@ def _by_type(call, ctx, reg, cbt):
         cbt["_den_ext"].add(ext)
     except Exception:  # noqa: BLE001 - an unclassifiable call is gate_error elsewhere; here it is simply not evaluable
         cbt["not_evaluable"] += 1
+
+
+def _new_bash_cov():
+    return {"population": 0, "not_in_population": 0, "by_class": _Cnt(), "a_by_bsh_profile": _Cnt(), "e_by_reason": _Cnt(),
+            "e_blocked_capability": _Cnt(), "by_first_word": {}, "stripped_stderr_redirect": 0, "pipeline_output_filter": 0}
+
+
+def _bash_cov_add(st, dec, cmd, first, p, reg, goal, cwd, fs, ctx, anchor):
+    """One Bash call of profile p: only a call denied outside_grant is in the population and goes to the mapper."""
+    if dec["reason_code"] != "outside_grant":
+        st["not_in_population"] += 1
+        return
+    from core import shadow_bash_map as bm       # local: the mapper imports this module
+    r = bm.classify_bash(cmd, profile=p, reg=reg, goal=goal, cwd=cwd, fs=fs, ctx=dict(ctx, roots=dict(ctx["roots"], checkpoint=anchor.dir)))
+    st["population"] += 1
+    st["by_class"].add(r.cls)
+    st["by_first_word"].setdefault(first, _Cnt()).add(r.cls)
+    st["stripped_stderr_redirect"] += r.stripped
+    st["pipeline_output_filter"] += r.pipe_filter
+    if r.cls == "A":
+        st["a_by_bsh_profile"].add(r.bsh_profile)
+    if r.cls == "E":
+        st["e_by_reason"].add(r.reason)
+        known = {c["id"] for c in reg["capabilities"]}
+        for c in r.blocked:
+            st["e_blocked_capability"].add(c if c in known else "other")
+
+
+def _bash_cov_doc(bcov, reg):
+    """Closed, counts-only `bash_coverage` block: every dict is built from a FIXED key tuple (zeros included) and the sums are asserted."""
+    from core import shadow_bash_map as bm
+
+    def closed(raw, keys):
+        assert set(raw) <= set(keys), "bash_coverage has an unknown key"
+        return {k: raw.get(k, 0) for k in keys}
+    caps = [c["id"] for c in reg["capabilities"]] + ["other"]
+    words = sorted(EXE_LABELS) + ["other"]
+    out = {}
+    for p, st in bcov.items():
+        cls = closed(st["by_class"], bm.CLASSES)
+        a = closed(st["a_by_bsh_profile"], bm.BSH_PROFILES_MAPPED)
+        why = closed(st["e_by_reason"], bm.E_REASONS)
+        assert set(st["by_first_word"]) <= set(words), "bash_coverage has an unknown first word"
+        rows = {w: closed(st["by_first_word"].get(w, {}), bm.CLASSES) for w in words}
+        assert sum(cls.values()) == st["population"], "bash_coverage classes != population"
+        assert sum(why.values()) == cls["E"], "bash_coverage reasons != E"
+        assert sum(a.values()) == cls["A"], "bash_coverage bsh profiles != A"
+        assert all(sum(r[c] for r in rows.values()) == cls[c] for c in bm.CLASSES), "bash_coverage first words != classes"
+        out[p] = {"population": st["population"], "not_in_population": st["not_in_population"], "by_class": cls,
+                  "a_by_bsh_profile": a, "e_by_reason": why, "e_blocked_capability": closed(st["e_blocked_capability"], caps),
+                  "by_first_word": rows, "stripped_stderr_redirect": st["stripped_stderr_redirect"],
+                  "pipeline_output_filter": st["pipeline_output_filter"]}
+    return {"definition": bm.DEFINITION, "profiles": out}
 
 
 def _verify_chains(st, p, sessions, tmp, anchor):

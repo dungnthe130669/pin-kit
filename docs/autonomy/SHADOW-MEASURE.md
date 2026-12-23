@@ -389,6 +389,43 @@ Exit: `make test`, `make hygiene`, `make adversarial` green on 3.10-3.13 in CI.
 - `coverage` (always present): `files_not_read`, `calls_not_read`, `sessions_not_read` after a budget stop (0 when `complete` is true); window
   exclusions are not counted as unread. The unread part is counted without gating and is not bounded by `--max-seconds`.
 
+### 6.6 Bash coverage (B13 S7 offline mapper; synthetic fixtures only)
+
+`--bash-coverage` (default off) adds the block `bash_coverage`; without it the key is the string `UNAVAILABLE` and every other block is
+unchanged. Code: `core/shadow_bash_map.py` (lexer, translators, classes) called from `core/shadow_replay.py`. **The result is an estimate.**
+
+- **Definition text** (in the block, `core/shadow_bash_map.DEFINITION`): estimate only; denied outside_grant Bash calls mapped to
+  bounded-shell, Read, Grep and Glob calls, classes A-E as in SHADOW-MEASURE.md 6.6; path-only (targets re-rooted under an empty root,
+  runner refusals not modelled); D is a lexical shape, not a production decision; counts only.
+- **Population** per profile `read`, `code`, `po` (`all` has no block): a `Bash` call whose replay decision is `outside_grant`. Every other
+  `Bash` call is only counted in `not_in_population`.
+- **Classes**, exactly one per population call: **A** one simple command that is one `mcp__kit__bsh` call which `decide()` allows
+  (`within_policy`); **B** one simple command that is one Read/Grep/Glob call which `decide()` allows; **C** two or more such units
+  (`&&`, `;`, newline, or a fan-out such as `cat a b`); **D** a build/test runner shape with no E segment (lexical only: production refuses
+  `build_test`, so nothing confirms it); **E** everything else, with one reason of `E_REASONS`.
+- **Order:** size and type check; conservative lexer (expansions, escapes, unquoted globs and `~`, groups, comments, heredocs refuse);
+  operators other than `&&`, `;`, newline refuse; one leading `cd P` is allowed; at most 8 segments; only trailing `2>/dev/null` and `2>&1`
+  are dropped, every other redirect refuses; an env prefix refuses; then per segment bounded shell, translator, runner shape, reason.
+- **No rule copy.** A and B are decided only by `autonomy_gate.decide()` (empty gate state, nothing logged). Translator flags are parsed by
+  `autonomy_policy.match_argv`. Operands are never rewritten, so an absolute operand is refused by production (operand rule), except as a
+  Read/Grep path that production finds inside the read roots. There are no write translators: `rm`, `cp`, `touch`, `sed -i`, redirects
+  into a file all end in E, although Write/Edit could express some of them.
+- **Output:** closed sets only, zeros included, sums asserted: `population`, `not_in_population`, `by_class`, `a_by_bsh_profile`,
+  `e_by_reason`, `e_blocked_capability` (a multiset over the E calls refused by a decision; it does not sum to E), `by_first_word`,
+  `stripped_stderr_redirect`, and the diagnostic `pipeline_output_filter` (an E `pipeline` call whose first stage is A or B and whose later
+  stages are pure output filters). No ratios.
+- **Limits (path-only).** Not seen: content, hardlink and symlink hits; repository-local git state (so write_worktree and git A counts are
+  optimistic); every runner-only refusal (git local-config allowlist, executable pinning, Landlock, seccomp, output limits). The host's
+  system/global git config is read by production, but its flagging keys only flag a path inside a repository found on disk, which a
+  path-only replay has none of: **this block does not show whether a host's git config would deny writes.** A bare program name
+  (`core.pager = foo`) flags nothing at all. The `Bash` class declares no argument keys, so an unknown input key does not park it.
+- **"Nothing is opened" does not hold in two places** (BACKLOG AUT-77). (1) The replay itself, with or without this flag: the recorded
+  command text is not re-rooted, so for a raw command that an exec profile binds (`cat`, `wc` with a file) production opens and hashes the
+  named real file while classifying; an unreadable one parks `gate_error` and leaves the population. (2) A mapped Read/Grep whose relative
+  path has enough `..` to leave the empty root is opened by the content check. In both, only closed labels and counts reach the output.
+- **It cannot support:** enabling the runner, any claim about a gated agent (the transcripts come from an ungated harness), thresholds, or
+  a per-repository refusal share. It does NOT close AUT-75. Needs the approvals of 6.3 before any real data.
+
 ## 7. NOT verified
 
 - The tool shapes of section 2.1 were reported from an experiment on 2.1.339; they were not re-run here, and no transcript was read.

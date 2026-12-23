@@ -144,6 +144,21 @@ a direct gate probe. Correction 2026-12-09: the extra root is the DIRECTORY clas
 component), not the matched file; a file-as-root made path evidence (`.env`, `secrets/`) vanish relative to it, so fixed_sample was falsely
 optimistic. A pattern whose root would be `/` is refused. fixed_sample must not decide `admit_read`.
 
+## S14. Offline Bash mapper (B13 S7 part 1)
+
+Question: of the `Bash` calls denied `outside_grant`, how many would the bounded-shell rules and Read/Grep/Glob express?
+
+- **New tool vs extending the replay:** extended. The replay already has the reader, the profiles, the trusted context and the refusal to
+  write output inside the kit; a second tool would copy them.
+- **Path-only bias:** accepted and named (SHADOW-MEASURE.md 6.6). Some choices push the count down (no pipes, no expansions, no write
+  translators, no operand rewrite, D kept apart), the unseen refusals push A up; the net direction is not known.
+- **D is lexical:** `build_test` is refused by production and no targets file exists, so a runner shape is only a shape. It must be
+  reported apart from A+B+C.
+- **No operand rewrite:** an absolute operand stays absolute. Rewriting it would count a call that production refuses today.
+- **Observed differences from the design's expectations** (production kept, pinned by tests): an unknown `Bash` input key does not park
+  `gate_error`; a flagging global git config does not turn a path-only write into `permission_edit`; raw `cat`/`wc` in the existing replay
+  opens the named file (BACKLOG AUT-77).
+
 ## Not decided here
 
 Thresholds (every number in KPI.md stays proposed); the B12/B13 order (the replay informs it, the owner decides); whether to run (B).

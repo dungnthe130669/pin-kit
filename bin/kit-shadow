@@ -2,11 +2,13 @@
 """kit-shadow replay --transcripts DIR [--transcripts DIR ...] --out FILE.json [--profiles read,code,po,all]
                      [--classification-only | --no-classification-only] [--max-files 2000] [--max-calls 200000] [--max-seconds 600]
                      [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--fsync | --no-fsync] [--extra-read-root PATTERN ...] [--progress-every 500]
+                     [--bash-coverage]
 Offline shadow replay of the autonomy gate over Claude Code transcripts (docs/autonomy/SHADOW-MEASURE.md). Read-only on the transcripts;
 all state in one temp dir removed at exit; the output is aggregate counts over closed label sets only (no text, paths, ids, server names).
 --since/--until: inclusive UTC dates of the line timestamps (per call; lines without a timestamp are excluded and counted when a filter is given).
 --no-fsync (default) skips the durability syscalls on the throwaway temp log (speed only); --progress-every N prints counts to stderr (0 = none).
 --out must NOT be inside an input dir or any work tree of the kit repo (real-data output belongs outside the kit repo).
+--bash-coverage (default off): add the counts-only `bash_coverage` block, an estimate of the denied Bash calls that bounded-shell or Read/Grep/Glob calls express.
 --extra-read-root: absolute path pattern (fnmatch `*`), repeatable; adds read roots for the `fixed_sample` mode of read_cause_by_roots_mode; the text is never printed.
 exit 0: document written (complete true or false); 2: usage error, unreadable DIR, refused --out; 1: internal error (nothing written)."""
 import os
@@ -55,6 +57,7 @@ def main(argv):
     r.add_argument("--no-fsync", dest="fsync", action="store_false")
     r.add_argument("--progress-every", default="500")
     r.add_argument("--extra-read-root", action="append", default=[])
+    r.add_argument("--bash-coverage", action="store_true", default=False)
     a = ap.parse_args(argv)
     try:
         mf = safety.parse_int(a.max_files, "--max-files", positive=True)
@@ -84,7 +87,7 @@ def main(argv):
     if why:
         usage(why)
     doc = sr.replay(a.transcripts, profs, mf, mc, ms, agent_config_dir=".claude", classification_only=a.classification_only,
-                    since=since, until=until, fsync=a.fsync, progress_every=pe, extra_read_roots=extra)
+                    since=since, until=until, fsync=a.fsync, progress_every=pe, extra_read_roots=extra, bash_coverage=a.bash_coverage)
     safety.write_json_atomic(a.out, doc, indent=1, sort_keys=False)
     c = doc["corpus"]
     print("kit-shadow: complete=%s files=%d sessions=%d tool_calls=%d subagent_calls=%d human_turns=%d" % (

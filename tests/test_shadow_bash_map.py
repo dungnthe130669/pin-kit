@@ -5,7 +5,7 @@ from unittest import mock
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, KIT)
 sys.path.insert(0, os.path.join(KIT, "scripts"))
-from core import autonomy_gate, autonomy_policy as pol, safety  # noqa: E402
+from core import autonomy_gate, autonomy_policy as pol, gitdir, safety  # noqa: E402
 from core import shadow_bash_map as bm  # noqa: E402
 from core import shadow_replay as sr  # noqa: E402
 
@@ -308,11 +308,12 @@ class Production(unittest.TestCase):
             self.assertGreaterEqual(len(seen), 2 if r.cls == "C" else 1, cmd)
 
 
-def transcript(commands, cwd=CWD, extra_inputs=()):
+def transcript(commands, cwd=CWD, extra_calls=()):
+    """One Bash tool_use per command; `extra_calls` = (input, cwd) pairs."""
     d = fresh("in")
     rows = []
-    for i, inp in enumerate([{"command": c} for c in commands] + list(extra_inputs)):
-        rows.append({"type": "assistant", "sessionId": "s-map", "cwd": cwd, "timestamp": "2026-05-01T00:%02d:00Z" % (i % 60),
+    for i, (inp, where) in enumerate([({"command": c}, cwd) for c in commands] + list(extra_calls)):
+        rows.append({"type": "assistant", "sessionId": "s-map", "cwd": where, "timestamp": "2026-05-01T00:%02d:00Z" % (i % 60),
                      "message": {"id": "m%d" % i, "model": "m", "content": [{"type": "tool_use", "id": "u%d" % i, "name": "Bash",
                                                                             "input": inp}]}})
     with open(os.path.join(d, "t.jsonl"), "w") as fh:
@@ -345,7 +346,11 @@ MIXED = ("git status", "cat a", "cat a b", "pytest", "curl x", "git log | head -
 
 class Document(unittest.TestCase):
     def test_T24_population_and_sums(self):
-        doc = sr.replay([transcript(MIXED, extra_inputs=({"command": "ls", "bogus": 1},))], bash_coverage=True)
+        # a relative recorded cwd parks gate_error, so that call is outside the population. A bogus argument key does NOT: the raw shell
+        # class declares no arg_keys, so production still denies it outside_grant (pinned here; the spec expected gate_error)
+        doc = sr.replay([transcript(MIXED, extra_calls=(({"command": "ls"}, "rel/dir"),))], bash_coverage=True)
+        bogus = sr.replay([transcript((), extra_calls=(({"command": "ls", "bogus": 1}, CWD),))], bash_coverage=True)
+        self.assertEqual(bogus["bash_coverage"]["profiles"]["code"]["population"], 1)
         cov = doc["bash_coverage"]["profiles"]
         self.assertEqual(sorted(cov), ["code", "po", "read"])
         for p, b in cov.items():
@@ -443,17 +448,31 @@ class Document(unittest.TestCase):
             fh.write("planted")
         os.chmod(real, 0)
         try:
-            b = sr.replay([transcript(("cat " + real,), cwd=os.path.dirname(real))], bash_coverage=True)
+            # the mapper's own calls are re-rooted: the planted file is never reached
+            r = classify("cat " + real, cwd=os.path.dirname(real))
+            head = sr.replay([transcript(("head " + real,), cwd=os.path.dirname(real))], bash_coverage=True)
+            # PRE-EXISTING replay behaviour, without the mapper: a raw `cat` is an exec profile, so production binds (opens) the file
+            # named in the command text, which is never re-rooted. The call parks gate_error and so is outside the population
+            cat = sr.replay([transcript(("cat " + real,), cwd=os.path.dirname(real))], bash_coverage=True)
         finally:
             os.chmod(real, 0o600)
-        b = b["bash_coverage"]["profiles"]["code"]
-        self.assertEqual((b["e_by_reason"]["gate_error"], b["by_class"]["B"]), (0, 1))
-        home = fresh("pagerhome")
-        with open(os.path.join(home, ".gitconfig"), "w") as fh:
-            fh.write("[core]\n\tpager = foo\n")
-        with mock.patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, "xdg")}):
-            r = classify("mkdir -p a/b")
-        self.assertEqual((r.cls, r.reason, r.blocked), ("E", "not_within_policy", {"permission_edit"}))
+        self.assertEqual((r.cls, r.reason), ("B", None))
+        head = head["bash_coverage"]["profiles"]["code"]
+        self.assertEqual((head["e_by_reason"]["gate_error"], head["by_class"]["B"]), (0, 1))
+        cat = cat["bash_coverage"]["profiles"]["code"]
+        if os.geteuid():                               # root ignores the file mode
+            self.assertEqual((cat["population"], cat["not_in_population"]), (0, 1))
+        # the host's global git config is read by production. A flagging key (G4) only flags a path inside a repository found on disk, and
+        # a path-only replay has none, so the unit stays A; a bare program name (`foo`) flags nothing at all. Pinned here: the spec
+        # expected permission_edit for `core.pager = foo`
+        for value, fail in (("foo", None), ('"a; b"', "fail_closed:global_unresolved_value")):
+            home = fresh("pagerhome")
+            with open(os.path.join(home, ".gitconfig"), "w") as fh:
+                fh.write("[core]\n\tpager = %s\n" % value)
+            with mock.patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, "xdg")}):
+                self.assertEqual(gitdir.global_state()["fail"], fail)
+                r = classify("mkdir -p a/b")
+            self.assertEqual((r.cls, r.reason, r.blocked), ("A", None, frozenset()), value)
 
 
 if __name__ == "__main__":

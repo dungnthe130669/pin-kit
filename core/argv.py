@@ -40,7 +40,7 @@ SPECS = {
     "kit-import": _spec("--format --config --out --importers-dir --reasons"),
     "kit-init": _spec("--dir --template --adapter", "--force"),
     "kit-kpi": _spec("--records --state --sources --out", "--json --include-synthetic --outcome --selftest --wait-report"),
-    "kit-shadow": _spec("--out --profiles --max-files --max-calls --max-seconds --since --until --progress-every", "--classification-only --no-classification-only --fsync --no-fsync", multi="--transcripts --extra-read-root"),
+    "kit-shadow": _spec("--out --profiles --max-files --max-calls --max-seconds --since --until --progress-every", "--classification-only --no-classification-only --fsync --no-fsync --bash-coverage", multi="--transcripts --extra-read-root"),
     "kit-sim": _spec("--out --seed --n --days --scenario --calibration"),
     "kit-tier-smoke": _spec("--config", "--dry-run --selftest"),
     "kit-trace": _spec("--adapter --mapping --out --dir", "--summary-only"),
