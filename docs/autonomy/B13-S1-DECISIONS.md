@@ -206,7 +206,7 @@ by exactly the three new ids (see S1).
 Taken from the private design's section 8.1 (the stages after S1 will touch them). Each is a statement the design makes about stages
 that do not exist yet; none is verified by S1.
 
-- **Tier L runner:** the design's runner (Landlock ABI >= 4 + seccomp + rlimits + subreaper) has behaviour verified only for five Landlock denials on one kernel (6.8, design host evidence P1). Closed by S2's exit tests green on CI 3.10-3.13 with the tier reported.
+- **Tier L runner:** the design's runner (Landlock ABI >= 4 + seccomp + rlimits + subreaper) has behaviour verified only for five Landlock denials on one kernel (design evidence P1). Closed by S2's exit tests green on CI 3.10-3.13 with the tier reported.
 - **Abstract unix sockets and positive-pid signals** are not bounded by the Landlock-only tier (scoping needs ABI 6); closed by the bwrap tier or a kernel with ABI 6 scoping applied and probed.
 - **Resource totals** (memory, pids, disk) of a build_test tree are per-process or per-uid only without a cgroup; closed by a delegated cgroup or an accepted S3 decision.
 - **build_test artifacts are discarded** (the snapshot is thrown away); a build whose output the agent needs must print it; closed by a reviewed artifact-return contract if a goal needs one.

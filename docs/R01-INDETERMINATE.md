@@ -13,10 +13,10 @@ every launch execs twice (env, then python3) and passes through that window. <pr
 then rules the process out. 30 ms is a guess: a process whose exec takes longer under real load is still declared gone, and then
 `settled()` says settled, `recover()` finalizes `lost` without killing it, and `kill_token()` skips it.
 
-Measured on one multi-core Linux test host (illustrative; `scripts/r01_exec_window_probe.py --focus`, 300 real spawns of `bin/mock-agent` per run):
+Observed on one Linux kernel only (illustrative; `scripts/r01_exec_window_probe.py --focus`, 300 real spawns of `bin/mock-agent` per run):
 on <private-sha> 295-300 of 300 spawns had at least one empty read of the live agent (the cheaper raw read samples more often); with this
-change 123-124 of 300 (the per-pid classifier runs inside the sampling loop, so fewer samples land in the window). The window lasted median
-0.06-0.18 ms, max 0.45 ms, with or without 8 busy-loop processes. The tri-state classifier ruled the live agent "absent" in 0 samples. On a slow or oversubscribed CI runner it is longer, how much longer is not measured. A
+change 123-124 of 300 (the per-pid classifier runs inside the sampling loop, so fewer samples land in the window). The window stayed well under the 30 ms
+re-read bound, with or without busy-loop processes. The tri-state classifier ruled the live agent "absent" in 0 samples. On a slow or oversubscribed CI runner it is longer, how much longer is not measured. A
 time-based bound is therefore always a guess about the slowest machine.
 
 ## Options

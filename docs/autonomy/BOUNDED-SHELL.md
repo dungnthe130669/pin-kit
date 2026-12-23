@@ -47,19 +47,19 @@ under limits.
 | argv allowlist, not substring | exact `argv[0]` + subcommand match; per-rule **flag allowlist** (`--x=v` and `--x v` normalised, `-abc` split); operand kinds (`path`, `rev`, `target`); anything else -> no match | design |
 | no composition | input is a JSON array; no `sh -c`, `bash -c`, `env`, `xargs`, `eval`, interpreters with `-c`/`-e`; `*`, `$`, `` ` ``, `;` are literal bytes in an argv element, never expanded | design |
 | cwd confined | `cwd` relative to the goal worktree; `realpath(cwd)` and `realpath(each path operand)` must be inside `realpath(worktree)`; operands may not start with `-`; runner inserts `--` before paths | design |
-| no network | (1) bubblewrap `--unshare-net`, or (2) systemd transient unit with `IPAddressDeny=any` | (1) **blocked** where AppArmor denies unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns = 1`): `bwrap` and `unshare -n` both fail (E2, E3). (2) **works** as root: an outbound TCP connect is blocked with `IPAddressDeny=any` and succeeds without it (E4) |
-| fs confinement | bwrap binds, or systemd `ProtectSystem=strict`, `ProtectHome=tmpfs`, `BindPaths=<worktree>`, `PrivateTmp=yes`, `InaccessiblePaths=` for secret dirs, `NoNewPrivileges=yes` | systemd variant **works** as root (E5, E6): write to the worktree ok; `../escape` and a symlink to `/etc/passwd` -> `Read-only file system`; `~/.ssh` and other home dirs invisible |
-| wall clock | runner timer + whole-tree kill; systemd `RuntimeMaxSec=` | `timeout`, `prlimit`, `systemd-run` present (E1) |
-| background processes | systemd unit: everything in the unit's cgroup is killed when the main process exits; bwrap: `--unshare-pid --die-with-parent` | systemd **works**: a `nohup sleep N &` does not survive the unit (E5). bwrap path **UNVERIFIED** (bwrap cannot start on such a host) |
+| no network | (1) bubblewrap `--unshare-net`, or (2) systemd transient unit with `IPAddressDeny=any` | (1) **not available** where AppArmor denies unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns = 1`): `bwrap` and `unshare -n` cannot start (check E2, E3). (2) candidate, needs privilege: egress blocking must be checked (E4); **UNVERIFIED** as an unprivileged path |
+| fs confinement | bwrap binds, or systemd `ProtectSystem=strict`, `ProtectHome=tmpfs`, `BindPaths=<worktree>`, `PrivateTmp=yes`, `InaccessiblePaths=` for secret dirs, `NoNewPrivileges=yes` | systemd variant needs privilege, **UNVERIFIED** as an unprivileged path; required results (E5, E6): write to the worktree ok; `../escape` and a symlink to `/etc/passwd` -> `Read-only file system`; `~/.ssh` and other home dirs invisible |
+| wall clock | runner timer + whole-tree kill; systemd `RuntimeMaxSec=` | needs `timeout`, `prlimit`, `systemd-run` (check E1) |
+| background processes | systemd unit: everything in the unit's cgroup is killed when the main process exits; bwrap: `--unshare-pid --die-with-parent` | systemd: a `nohup sleep N &` must not survive the unit (check E5). bwrap path **UNVERIFIED** (bwrap cannot start on such a host) |
 | output limit | runner caps each stream (proposed 64 KiB after redaction), marks truncation, returns total size | design |
-| env scrubbed | fixed env (`PATH=/usr/bin:/bin`, `HOME=<private>`, `LANG=C.UTF-8`, `TERM=dumb`, profile-specific vars); the caller's environment is never inherited | a small fixed set of variables inside the unit (E6, counted, values never printed); non-inheritance of the caller's env is systemd's documented behaviour, not checked name by name here |
+| env scrubbed | fixed env (`PATH=/usr/bin:/bin`, `HOME=<private>`, `LANG=C.UTF-8`, `TERM=dumb`, profile-specific vars); the caller's environment is never inherited | only a small fixed set of variables may appear inside the unit (check E6: count names, never print values); non-inheritance of the caller's env is systemd's documented behaviour, not checked name by name here |
 
 The catch: **both confinement backends need a human-applied host change** (stop-list: `rule.permission_edit`), because the agent
 user must not hold general root:
 - **bwrap backend:** an AppArmor profile that grants `userns` to `/usr/bin/bwrap` (the distribution's standard route for this restriction). It also makes
   Claude Code's own Bash sandbox usable on such a host (see (d)). Preferred: no root at run time, small trusted base.
 - **systemd backend:** a root-owned launcher with a sudoers entry for exactly that binary, which takes only `{worktree, profile,
-  argv-file}` and builds the unit properties itself. Mechanism verified today; the sudoers entry and launcher are not written.
+  argv-file}` and builds the unit properties itself. The sudoers entry and launcher are not written; this path is not verified end to end.
 
 Without either, the runner can still run the **read_only** profile safely (its binaries and flags neither execute repo-controlled
 code nor write; section 2) and must **refuse** the build_test profile (fail closed).
@@ -362,8 +362,8 @@ Exit tests (`tests/test_bsh.py`, `make test` + `make adversarial` + `make hygien
   coding work, and "contains a metacharacter" was a substring test (it also counts metacharacters inside quoted strings).
 - The bwrap backend end to end (bwrap cannot start on a host with the userns restriction); whether an AppArmor `userns` profile
   for `/usr/bin/bwrap` is enough; `--unshare-pid --die-with-parent` orphan behaviour.
-- The systemd backend as an unprivileged path: only tested as root; the root-owned launcher +
-  sudoers entry do not exist. A `systemd --user` path failed (`Failed to connect to bus`), and whether user units could enforce
+- The systemd backend as an unprivileged path: **not verified** and not shown to work. The root-owned launcher +
+  sudoers entry do not exist. No `systemd --user` path has been shown to work, and whether user units could enforce
   `IPAddressDeny`/`ProtectSystem` under the AppArmor restriction was not tested.
 - Claude Code: `--tools` behaviour, MCP tool naming `mcp__<server>__<tool>` reaching the PreToolUse hook with structured args,
   whether hooks see subagent calls at every depth, and whether MCP tool output passes the P5 redaction hooks: read in docs, not run.
@@ -385,7 +385,7 @@ record of a particular machine. Run every check in a scratch directory, never pr
 - **E3** `unshare -rn true` and `unshare -n true`: the same restriction seen without bwrap (invented example: `Operation not permitted`).
   Also check the agent's own confinement before trusting any claim about it (`/proc/self/status` `NoNewPrivs`, the AppArmor label):
   an agent session that is itself unconfined gets no protection from a sandbox that silently failed to start.
-- **E4** (as root, systemd backend) `systemd-run --wait --pipe --uid=<agent> -p IPAddressDeny=any -p RuntimeMaxSec=10 timeout 5 <tcp connect to a public address>`
+- **E4** (systemd backend; needs privilege) `systemd-run --wait --pipe --uid=<agent> -p IPAddressDeny=any -p RuntimeMaxSec=10 timeout 5 <tcp connect to a public address>`
   must fail (blocked or timed out) and the same command without `IPAddressDeny` must connect: that pair is the egress test.
 - **E5** the same with `ProtectSystem=strict ProtectHome=read-only ReadWritePaths=<wt> PrivateTmp=yes NoNewPrivileges=yes`: a write in
   the worktree succeeds, `touch ../escape` fails with `Read-only file system`, `/tmp` is private, and a `nohup sleep N &` started inside

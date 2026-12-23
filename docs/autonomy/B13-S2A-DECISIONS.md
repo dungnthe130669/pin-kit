@@ -158,12 +158,12 @@ no second runner module. The docstring says what changed and why.
 - **L4 Availability, unmeasured:** the git local-config allowlist refuses every repository with any other key (submodules, `core.pager`,
   `credential.helper`, `lfs`, `alias`, ...); `ls -l` shows numeric owners (no `/etc/passwd` grant); a call that needed approval cannot run
   (D1); write_worktree cannot move a symlink (no `MAKE_SYM`) (AUT-75).
-- **L5 Architecture/kernel:** x86_64 Linux only; syscall numbers are hard-coded; verified on one kernel (6.8.0-155) plus the CI runners'.
+- **L5 Architecture/kernel:** x86_64 Linux only; syscall numbers are hard-coded; verified on one kernel only, plus the CI runners'.
 - **L6 The ownership check of the executable** trusts root-owned `/usr/bin`/`/bin`; a root-owned but replaced binary is out of scope.
   For a hard-linked multi-call binary the exec is by name from a checked dir fd (D2), so root could swap it in a sub-millisecond gap.
 - **L7 Landlock rights newer than this code:** the ruleset handles the 16 FS rights known here (through ABI 5) and TCP bind/connect. On a
   kernel with a higher ABI (CI reported ABI 8) any FS or scope right added after ABI 5 is NOT handled, so not restricted, and ABI 6
-  scoping (abstract unix sockets, signals) is not requested; which rights ABI 6-8 add was not checked here (no headers for them).
+  scoping (abstract unix sockets, signals) is not requested; which rights ABI 6-8 add was not checked.
 - **L8 A host whose allowed program is a symlink to a differently named program is refused (`exe_untrusted`), fail-closed:** the
   CI image links `/usr/bin/mv` to `/usr/bin/gnumv` (the `bsh-tier` step lists it), so `mv` cannot run there, while the multi-call
   `ls`/`mkdir`/`wc` (basename equal to the rule name) do. No alias table was added (it would widen what argv[0] may resolve to);
@@ -173,8 +173,8 @@ no second runner module. The docstring says what changed and why.
 
 - Anything about S2b (no seccomp filter exists); the design's P3/P4 gaps are open on this runner, which is why it is disabled.
 - Landlock behaviour on other kernels/architectures, except what the CI log's `BSH-TIER`/`bsh-tier` line reports for the CI runners.
-- That the git allowlist and hardening flags cover every way git 2.43 (or another version) can run a program from a read verb; only the
-  listed flags and the closed-world key list were checked, by tests on git 2.43.0.
+- That the git allowlist and hardening flags cover every way git (any version) can run a program from a read verb; only the
+  listed flags and the closed-world key list were checked, by tests on a single git 2.x version.
 - Behaviour with real models or a real executor (nothing is wired, S6).
 - The rlimit values, the 30 s / 2 s / 64 KiB / 192 KiB numbers are design defaults, not measured needs.
 - That `RLIMIT_NPROC` headroom 64 is enough for every allowed binary on every host.
@@ -182,7 +182,7 @@ no second runner module. The docstring says what changed and why.
 
 ## Results
 
-Base: `<private-sha>` (0.25.20). Host: an x86_64 Linux development machine with Landlock ABI 4 (the supported minimum).
+Base: `<private-sha>` (0.25.20). Local runs: one development machine within the supported platform (see the top of this document).
 
 - **Failing-before:** `tests/test_bsh_runner.py` as first written (60 methods) on an `<private-sha>` tree: `Ran 60 tests ... FAILED
   (failures=60)`, every one `core/bsh.py does not exist (S2a not implemented)` (no skip). The 6 methods added while killing mutants
@@ -195,8 +195,8 @@ Base: `<private-sha>` (0.25.20). Host: an x86_64 Linux development machine with 
   (`"mv": {"nlink": 1, "real": "/usr/bin/gnumv", "refused": "exe_untrusted"}`, `ls`/`mkdir`/`wc` ->
   `/usr/lib/cargo/bin/coreutils/<name>` nlink 116, `git`/`diff` nlink 1, none refused) and failed the same test; L8. Run
   <private-ci-run> on <private-sha>: success on 3.10-3.13 (tier L, Landlock ABI 8, kernel 7.0.0-azure).
-- **Tier that ran here:** `BSH-TIER {"arch": "x86_64", "enabled": false, "kernel": "<host kernel>", "landlock_abi": 4, "reason":
-  null, "seccomp": "absent (S2b)", "tier": "L"}`; no Landlock test skipped. The CI tier per Python version is in the PR/CHANGELOG
+- **Tier of the local run:** tier L (`BSH-TIER` reported `enabled: false`, `reason: null`, `seccomp: "absent (S2b)"`);
+  no Landlock test skipped. The CI tier per Python version is in the PR/CHANGELOG
   report of this change (the `bsh-tier` step of each CI job).
 - **Symlink-swap race (test 10, AUT-05 runner exec path):** N=2,000 full runner executions of `wc -c lnk` while another process swaps
   `lnk` between an inside file and the outside canary: `{"denied": 978, "inside": 1022, "leak": 0}`.
@@ -206,7 +206,7 @@ Base: `<private-sha>` (0.25.20). Host: an x86_64 Linux development machine with 
 - **Regression (default gate behaviour unchanged):** `scripts/b0i_regression.py --compare <<private-sha> export> <<private-sha> export>` with
   the OLD script and with the NEW script (identical file): 111 cases, `unintended widenings: 0`, `expected tightenings missing: 0`,
   `RELAXED (reviewed delta) moved: 0`; and `--kit` on both exports gives byte-identical JSON lines (sha256 `65950816d6518fe7...` both).
-- **Mutation (`tests/b13_mutation.py`, all 112, on <private-sha>, 48 min):** `112 mutant(s), 110 KILLED, documented equivalent:
+- **Mutation (`tests/b13_mutation.py`, all 112, on <private-sha>):** `112 mutant(s), 110 KILLED, documented equivalent:
   s03_control_reason_dropped r12_cwd_containment_off, not killed: none`. S2a: m07-m21, m41, m44, m60a, m60b (19 design rows) and
   r01-r33 (33 own; r32/r33 cover the multi-call exec path of D2) = 52; 51 killed,
   `r12` equivalent (the re-run gate already adds `write_outside_workdir` for a cwd whose realpath leaves the workdir, never

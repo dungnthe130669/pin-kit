@@ -6,8 +6,8 @@ implementation are both by an Opus-family model. **One code review by another ve
 had no cross-vendor review. Nothing here claims a "sandbox", that anything is "secure", "stable" or "converged", or that running
 code under the runner is safe. **The runner is still disabled for agents**: `bsh.ENABLED` stays `False`, `bsh.run()` refuses every call
 (`reason: disabled`) even though the filter is now wired at `SECCOMP_INSTALL`; no MCP tool, loop or executor imports the runner;
-`build_test` is always refused. Filter behaviour is verified only on the reference host's kernel (the 6.8 series named in the S2a
-decisions, x86_64); the CI runners' kernels report only what the CI log prints.
+`build_test` is always refused. Filter behaviour is verified on one kernel only
+(x86_64); the CI runners' kernels report only what the CI log prints.
 
 This note was written BEFORE the code; "Results" is filled in after the runs.
 
@@ -178,7 +178,7 @@ N  ret ERRNO(ENOSYS)               X2: every number above the table max
 
 ## E8. The simpler alternatives rejected
 
-- **libseccomp / python-seccomp:** not stdlib, not installed, and would hide the program the review must read. Rejected (stdlib only).
+- **libseccomp / python-seccomp:** not stdlib, and would hide the program the review must read. Rejected (stdlib only).
 - **A binary decision tree** over the runs (log depth): shorter worst path, but needs long jumps (`ja`) and offset bookkeeping across
   subtrees, which is where a builder bug hides; the kernel's action cache makes the linear chain cheap for constant actions. Rejected.
 - **A denylist** (allow by default, deny the listed classes): smaller, but lets every syscall added after the pinned table through and
@@ -187,7 +187,7 @@ N  ret ERRNO(ENOSYS)               X2: every number above the table max
 
 ## Limits (stated; the named ones are BACKLOG rows)
 
-- **S1 Verified on one kernel only** (the reference host's, x86_64); the table is pinned to the 6.8 UAPI headers, so a syscall added in
+- **S1 Verified on one kernel only** (x86_64); the table is pinned to the 6.8 UAPI headers, so a syscall added in
   a newer kernel is ENOSYS under the filter (deny-by-default; may cost availability) (AUT-76).
 - **S2 X1 is reviewed, not proven:** a misclassified allow row is a gap; the residuals of 5.5 (positive-pid signals, `sched_*` of other
   pids, timestamps, metadata reads, fd metadata writes on owned inodes, side channels, kernel bugs in allowed syscalls) stay (AUT-74,
@@ -201,7 +201,7 @@ N  ret ERRNO(ENOSYS)               X2: every number above the table max
 
 ## NOT verified
 
-- Filter behaviour on any kernel other than the reference host's (CI kernels: only the tier line the CI log prints).
+- Filter behaviour on any kernel other than the one used for local runs (CI kernels: only the tier line the CI log prints).
 - That X1 contains nothing that reaches outside the child in a way 5.5 meant to deny; the table was reviewed by the same model family.
 - The full io_uring SQE path of P4 under the filter; a real inherited ring fd.
 - Behaviour with real models or a real executor (nothing is wired; the runner stays disabled).
@@ -210,7 +210,7 @@ N  ret ERRNO(ENOSYS)               X2: every number above the table max
 
 ## Results
 
-Base: the S2a tree (0.25.21). Host: the x86_64 Linux development machine of S2a (Landlock ABI 4); no CI run (GitHub Actions is off for
+Base: the S2a tree (0.25.21). Local runs only, as in S2a; no CI run (GitHub Actions is off for
 this change; the CI tier line is not available).
 
 - **Failing-before:** `tests/test_bsh_seccomp.py` copied onto an export of the base tree: `Ran 44 tests ... FAILED (failures=44)`, every
@@ -239,7 +239,7 @@ this change; the CI tier line is not available).
   and with the NEW script (identical file): 111 cases, `unintended widenings: 0`, `expected tightenings missing: 0`, `RELAXED (reviewed
   delta) moved: 0`, `expected relaxations missing: 0`; `--kit` on both exports gives byte-identical JSON lines (sha256 `65950816d6518fe7...`
   both, the same value S2a recorded).
-- **Mutation (`tests/b13_mutation.py`, all 147 on the final tree, 8 jobs, about 27 min):** `147 mutant(s), 145 KILLED, documented
+- **Mutation (`tests/b13_mutation.py`, all 147 on the final tree, 8 jobs):** `147 mutant(s), 145 KILLED, documented
   equivalent: s03_control_reason_dropped r12_cwd_containment_off, not killed: none` (the two equivalents are the S1b/S2a ones, unchanged).
   S2b design rows (16): m29 (socket AF_UNIX allowed; killed by the N1 live test: `socket_unix`/`unix_connect` EPERM expected), m30/m31
   (io_uring setup/enter allowed; test 22), m32 (arch check missing; test 21 + the interpreter), m33 (x32 check missing; test 21,
@@ -267,8 +267,8 @@ this change; the CI tier line is not available).
   and help text); `Makefile` (the module name `tests.test_bsh_seccomp`); `CHANGELOG.md`, `docs/BACKLOG.md`, this document (prose).
 - **Review fixes (E9), local, after the runs above:** failing-before = the new/changed tests on the pre-fix tree: 10 failures
   (`test_async_owner_rules`, `test_argument_rules_low_word_only`, `test_classes_agree_with_the_oracle`, the generator test with
-  `#define __NR_write (1 + 0)` exiting 0, and 6 live cases of `test_async_owner_group_signals`); item 3 cannot be made red on this host
-  (no inherited filter), it is a robustness change. After the fixes: `tests/b13_mutation.py` `154 mutant(s), 152 KILLED, documented
+  `#define __NR_write (1 + 0)` exiting 0, and 6 live cases of `test_async_owner_group_signals`); item 3 cannot be made red without an
+  inherited filter, it is a robustness change. After the fixes: `tests/b13_mutation.py` `154 mutant(s), 152 KILLED, documented
   equivalent: s03_control_reason_dropped r12_cwd_containment_off, not killed: none` (o01-o06, g01 KILLED); probe items all PASS
   (item 15 now 28 cases); `make test` `Ran 1626 tests ... OK`, `ALL KIT TESTS OK`; `make adversarial` `Ran 1265 tests ... OK`; lint 0;
   hygiene 0; `make dist` OK; regression compare (old and new script) unintended widenings 0, `--kit` output byte-identical (sha256
