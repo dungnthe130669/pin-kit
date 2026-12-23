@@ -9,12 +9,12 @@ import posixpath
 import re
 import unicodedata
 
-from core import autonomy_gate, autonomy_policy as pol, shadow_replay as sr
+from core import autonomy_gate, autonomy_policy as pol, safety, shadow_replay as sr
 
 CLASSES = ("A", "B", "C", "D", "E")
 E_REASONS = ("malformed", "syntax_unsupported", "redirect", "pipeline", "conditional_or_background", "cd_form", "too_many_segments",
              "env_prefix", "gate_error", "absolute_or_home_operand", "not_within_policy", "rule_no_match", "unknown_executable")
-BSH_PROFILES_MAPPED = pol.BSH_PROFILES[:2]            # build_test is never a candidate (production refuses it)
+BSH_PROFILES_MAPPED = pol.BSH_PROFILES[:2]            # trunc-ok: closed tuple; build_test is never a candidate
 MAX_COMMAND_BYTES = 16384
 MAX_SEGMENTS = 8
 DEFINITION = ("estimate only; denied outside_grant Bash calls mapped to bounded-shell, Read, Grep and Glob calls, classes A-E as in "
@@ -96,7 +96,7 @@ def _parse(words, flags):
     if m is None:
         return None
     ops = m["operands"]
-    head = words[:words.index("--")] if m["split"] is not None else words[:len(words) - len(ops)]
+    head = words[:words.index("--")] if m["split"] is not None else words[:len(words) - len(ops)]  # trunc-ok: argv split into flags and operands, nothing dropped from output
     seen, it = {}, iter(head)                   # read back the values of flags the production parser has already accepted
     for w in it:
         for j in range(1, len(w)):
@@ -136,7 +136,7 @@ def _search(words, flags, needs_r):
         return None
     args = {"pattern": pattern, "output_mode": "files_with_matches" if "-l" in seen else "count" if "-c" in seen else "content"}
     args.update({f: True for f in ("-i", "-n") if f in seen})
-    args.update({f: int(seen[f]) for f in _CONTEXT if f in seen})
+    args.update({f: safety.parse_int(seen[f], "a grep context flag") for f in _CONTEXT if f in seen})
     return [("Grep", dict(args, path=x)) for x in paths] or [("Grep", args)]
 
 
@@ -164,9 +164,9 @@ _RUNNERS = (("pytest",), ("python", "-m", "pytest"), ("python3", "-m", "pytest")
 def _is_runner(words):
     if words[0] == "make":
         return len(words) <= 4 and all(pol._BSH_TARGET.match(w) for w in words[1:])
-    if words[:2] == ["npm", "run"]:
+    if words[:2] == ["npm", "run"]:  # trunc-ok: fixed-prefix comparison of argv
         return len(words) > 2
-    return any(tuple(words[:len(r)]) == r for r in _RUNNERS)
+    return any(tuple(words[:len(r)]) == r for r in _RUNNERS)  # trunc-ok: fixed-prefix comparison of argv
 
 
 # ------------------------------------------------------------------ one simple command
