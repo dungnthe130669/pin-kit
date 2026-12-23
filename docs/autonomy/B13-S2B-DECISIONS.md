@@ -265,3 +265,11 @@ this change; the CI tier line is not available).
   `landlock_*` as data in the class rows, `seccomp_rev()`, `TABLE_PATH`, docstrings; no execution import or call, enforced by
   `tests/test_no_runner.py`); `core/data/seccomp_x86_64.json` (the same names as table data); `scripts/gen_seccomp_table.py` (docstring
   and help text); `Makefile` (the module name `tests.test_bsh_seccomp`); `CHANGELOG.md`, `docs/BACKLOG.md`, this document (prose).
+- **Review fixes (E9), local, after the runs above:** failing-before = the new/changed tests on the pre-fix tree: 10 failures
+  (`test_async_owner_rules`, `test_argument_rules_low_word_only`, `test_classes_agree_with_the_oracle`, the generator test with
+  `#define __NR_write (1 + 0)` exiting 0, and 6 live cases of `test_async_owner_group_signals`); item 3 cannot be made red on this host
+  (no inherited filter), it is a robustness change. After the fixes: `tests/b13_mutation.py` `154 mutant(s), 152 KILLED, documented
+  equivalent: s03_control_reason_dropped r12_cwd_containment_off, not killed: none` (o01-o06, g01 KILLED); probe items all PASS
+  (item 15 now 28 cases); `make test` `Ran 1626 tests ... OK`, `ALL KIT TESTS OK`; `make adversarial` `Ran 1265 tests ... OK`; lint 0;
+  hygiene 0; `make dist` OK; regression compare (old and new script) unintended widenings 0, `--kit` output byte-identical (sha256
+  `65950816d6518fe7...`). The program is now 272 instructions; `seccomp_rev` (table) unchanged.
