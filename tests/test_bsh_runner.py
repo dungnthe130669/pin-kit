@@ -2,8 +2,9 @@
 2 (b), 3.2/3.3, 3.5 item 8, 3.6, 5.4a, 6.1 tests 4-11, 20 + 29 (runner parts), 31, mutants M7-M21, M41, M44, M60).
 
 Written before the code: on <private-sha> (0.25.20) every test here fails (core/bsh.py does not exist). The runner is NOT enabled
-for agents (`bsh.ENABLED` is False and the S2b seccomp hook is absent), so the tests drive the internal `_run()` / `execute()`; the
-guard itself is pinned by `Guard`.
+for agents (`bsh.ENABLED` is False), so the tests drive the internal `_run()` / `execute()`; the guard itself is pinned by `Guard`.
+S2b (0.25.22) wired the seccomp filter at `SECCOMP_INSTALL`, so every child here now runs under it too; the three tests that pinned
+"no filter" were changed deliberately (docs/autonomy/B13-S2B-DECISIONS.md E5; the filter's own tests are tests/test_bsh_seccomp.py).
 
 Safety on a shared host: every child is the runner's own (or a test helper's own) descendant; scratch and fixture dirs are made under
 the system temp dir per test and removed; no network (a 127.0.0.1 listener owned by the test is the only socket); no signal is sent to
@@ -105,9 +106,10 @@ class Guard(unittest.TestCase):
     def setUp(self):
         self.assertIsNotNone(bsh, "core/bsh.py does not exist (S2a not implemented)")
 
-    def test_disabled_constant_and_no_seccomp_hook(self):
+    def test_disabled_constant_and_seccomp_hook_wired(self):
+        """CHANGED DELIBERATELY in S2b (0.25.22): the hook now holds the 5.5 filter install; ENABLED stays False (B13-S2B-DECISIONS E5)."""
         self.assertIs(bsh.ENABLED, False)
-        self.assertIsNone(bsh.SECCOMP_INSTALL, "S2b installs the seccomp filter; S2a must not ship one")
+        self.assertIs(bsh.SECCOMP_INSTALL, bsh.install_seccomp)
 
     def test_run_refuses_every_call_while_disabled(self):
         for req in ({}, {"call": bsh_call("read_only", ["ls"])}, None, "x"):
@@ -115,12 +117,12 @@ class Guard(unittest.TestCase):
             self.assertEqual((r["status"], r["reason"], r["enabled"]), ("refused", "disabled", False), req)
 
     def test_guard_stays_refused_without_seccomp_even_if_flag_flipped(self):
-        old = bsh.ENABLED
-        bsh.ENABLED = True
+        old, hook = bsh.ENABLED, bsh.SECCOMP_INSTALL
+        bsh.ENABLED, bsh.SECCOMP_INSTALL = True, None          # S2b: the hook is wired by default; this pins the guard without it
         try:
             r = bsh.run({"call": bsh_call("read_only", ["ls"])})
         finally:
-            bsh.ENABLED = old
+            bsh.ENABLED, bsh.SECCOMP_INSTALL = old, hook
         self.assertEqual((r["status"], r["reason"], r["enabled"]), ("refused", "disabled", False))
 
 
@@ -568,13 +570,21 @@ class Landlock(_R):
 
     @needs_landlock
     def test_landlock_denies_tcp_connect(self):
+        """Landlock evidence (M15): with the S2b filter `socket()` is already EPERM, so the Landlock layer is probed with the hook off for
+        this test only (B13-S2B-DECISIONS E5); with the filter the same probe is EPERM."""
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.bind(("127.0.0.1", 0))
         srv.listen(4)
         srv.settimeout(0.2)
         try:
             port = str(srv.getsockname()[1])
-            self.assertEqual(self.probe("read_only", "connect", port), "EACCES")
+            hook = bsh.SECCOMP_INSTALL
+            bsh.SECCOMP_INSTALL = None
+            try:
+                self.assertEqual(self.probe("read_only", "connect", port), "EACCES")
+            finally:
+                bsh.SECCOMP_INSTALL = hook
+            self.assertEqual(self.probe("read_only", "connect", port), "EPERM")
             with self.assertRaises(socket.timeout):
                 srv.accept()[0].close()
         finally:
@@ -953,10 +963,11 @@ class Tier(unittest.TestCase):
     def test_tier_record(self):
         self.assertIsNotNone(bsh, "core/bsh.py does not exist (S2a not implemented)")
         t = bsh.tier()
-        self.assertEqual(set(t), {"tier", "landlock_abi", "arch", "kernel", "enabled", "seccomp", "reason", "executables"})
+        self.assertEqual(set(t), {"tier", "landlock_abi", "arch", "kernel", "enabled", "seccomp", "seccomp_rev", "seccomp_program", "reason",
+                                  "executables"})
         self.assertEqual(set(t["executables"]), {"git", "ls", "wc", "diff", "mkdir", "mv"})
         self.assertIs(t["enabled"], False)
-        self.assertEqual(t["seccomp"], "absent (S2b)")
+        self.assertEqual(t["seccomp"], "installed")            # S2b (0.25.22): wired, runner still disabled
         sys.stderr.write("\nBSH-TIER %s\n" % json.dumps(t, sort_keys=True))
         if TIER_OK:
             self.assertEqual((t["tier"], t["reason"]), ("L", None))

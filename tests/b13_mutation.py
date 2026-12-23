@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Mutation run for B13 stages S1/S1b (the bounded shell's pure parts, docs/autonomy/B13-S1-DECISIONS.md "Mutation results") and S2a (the
-tier-L runner core/bsh.py, docs/autonomy/B13-S2A-DECISIONS.md "Mutation results": m07-m21, m41, m44, m60a/b and the r-mutants run against
-MODS_RUNNER, with the symlink race at BSH_RACE_N=200 instead of 2,000).
+"""Mutation run for B13 stages S1/S1b (the bounded shell's pure parts, docs/autonomy/B13-S1-DECISIONS.md "Mutation results"), S2a (the
+tier-L runner core/bsh.py, docs/autonomy/B13-S2A-DECISIONS.md "Mutation results": m07-m21, m41, m44, m60a/b and the r-mutants) and S2b (the
+seccomp filter core/bsh_seccomp.py + its install, docs/autonomy/B13-S2B-DECISIONS.md "Results": m29-m35, m42a/b, m43, m45, m46, m48-m51 and
+the b-mutants); runner mutants run against MODS_RUNNER, with the symlink race at BSH_RACE_N=200 instead of 2,000.
 
 m01-m06, m25 and m27 are the S1 rows of the design's section 6.2 (the others, M7-M24, M26 and M28, are about the runner, which does not exist
 in S1). The x-mutants are extra, written for the validator, the classifier and the descriptor. Same mechanics as scripts/h1_mutation.py: each
@@ -15,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 P, R = "core/autonomy_policy.py", "core/data/capabilities.json"
 B = "core/bsh.py"
+SC = "core/bsh_seccomp.py"
 M = {
     # ---- design section 6.2, the S1 rows
     "m01_classify_ignores_profile": [(P, '        if r["profile"] != profile or "argv" not in r:', '        if "argv" not in r:')],
@@ -158,6 +160,49 @@ M = {
     "r31_symlink_creation_granted": [(B, "W_TREE = R_DIR | MAKE_DIR | MAKE_REG | REMOVE_DIR | REMOVE_FILE | REFER ", "W_TREE = R_DIR | MAKE_DIR | MAKE_REG | REMOVE_DIR | REMOVE_FILE | REFER | MAKE_SYM ")],
     "r32_multicall_identity_not_rechecked": [(B, "            if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != tuple(exe_ident):", "            if False:")],
     "r33_multicall_run_by_fexecve": [(B, "                if os.fstat(efd).st_nlink == 1:", "                if True:")],
+    # ---- S2b: the seccomp filter (B13-S2B-DECISIONS.md "Results"); design section 6.2 rows M29-M35, M42, M43, M45, M46, M48-M51
+    "m29_socket_unix_allowed": [(SC, '    ("N1", DENY, ("socket",)),', '    ("N1", "arg:socket_inet_only", ("socket",)),'),
+                                (SC, '    if kind == "ioctl":', '    if kind == "socket_inet_only":\n        return [(BPF_LD_W_ABS, 0, 0, off_arg_lo(0)), (BPF_JEQ_K, 0, 1, AF_UNIX), R(ALLOW), R(DENY)]\n    if kind == "ioctl":')],
+    "m30_io_uring_setup_allowed": [(SC, '    ("N4", DENY, ("io_uring_setup", "io_uring_enter", "io_uring_register")),', '    ("N4", DENY, ("io_uring_enter", "io_uring_register")), ("N4x", ALLOW, ("io_uring_setup",)),')],
+    "m31_io_uring_enter_allowed": [(SC, '    ("N4", DENY, ("io_uring_setup", "io_uring_enter", "io_uring_register")),', '    ("N4", DENY, ("io_uring_setup", "io_uring_register")), ("N4x", ALLOW, ("io_uring_enter",)),')],
+    "m32_arch_check_missing": [(SC, "            (BPF_JEQ_K, 1, 0, AUDIT_ARCH_X86_64),", "            (BPF_JGE_K, 1, 0, 0),")],
+    "m33_x32_check_missing": [(SC, "            (BPF_JSET_K, 0, 1, X32_BIT),", "            (BPF_JSET_K, 0, 1, 0),")],
+    "m34_path_chmod_allowed": [(SC, '    ("M1", DENY, ("chmod", "fchmodat", "fchmodat2", "chown",', '    ("M1x", ALLOW, ("chmod", "fchmodat")), ("M1", DENY, ("fchmodat2", "chown",')],
+    "m35_fchownat_allowed": [(SC, '"lchown", "fchownat", "setxattr"', '"lchown", "setxattr"'), (SC, '    ("M2", ALLOW, ("fchmod", ', '    ("M2", ALLOW, ("fchownat", "fchmod", ')],
+    "m42a_prlimit_high_word": [(SC, '    if kind == "pid_zero":          # S4: pid != 0 -> EPERM\n        return [(BPF_LD_W_ABS, 0, 0, off_arg_lo(0)),',
+                                '    if kind == "pid_zero":          # S4: pid != 0 -> EPERM\n        return [(BPF_LD_W_ABS, 0, 0, off_arg_lo(0) + 4),')],
+    "m42b_prlimit_missing": [(SC, '    ("S4", "arg:pid_zero", ("prlimit64",)),', '    ("S4", ALLOW, ("prlimit64",)),')],
+    "m43_kill_pid_unsigned": [(SC, '    if kind == "pid_signed":        # S1: pid < 0 (signed low word) -> EPERM\n        return [(BPF_LD_W_ABS, 0, 0, off_arg_lo(0)),\n                (BPF_JGE_K, 1, 0, SIGN_BIT),',
+                               '    if kind == "pid_signed":        # S1: pid < 0 (signed low word) -> EPERM\n        return [(BPF_LD_W_ABS, 0, 0, off_arg_lo(0)),\n                (BPF_JGT_K, 1, 0, 0xFFFFFFFF),')],
+    "m45_seccomp_load_failure_ignored": [(B, '    if _libc.syscall(ctypes.c_long(_SYS["seccomp"]), ctypes.c_uint(SECCOMP_SET_MODE_FILTER), ctypes.c_uint(0), ctypes.byref(fp)) != 0:\n        raise _Stage("seccomp", ctypes.get_errno() or errno.EINVAL)',
+                                          '    _libc.syscall(ctypes.c_long(_SYS["seccomp"]), ctypes.c_uint(SECCOMP_SET_MODE_FILTER), ctypes.c_uint(0), ctypes.byref(fp))')],
+    "m46_sysv_ipc_allowed": [(SC, '    ("I1", DENY, ("shmget",', '    ("I1", ALLOW, ("shmget",')],
+    "m48_above_max_allowed": [(SC, "    prog.append(_ret(NOSYS))                              # X2 above the table max", "    prog.append(_ret(ALLOW))                              # X2 above the table max")],
+    "m49_clone3_eperm": [(SC, '    ("P2", NOSYS, ("clone3",)),', '    ("P2", DENY, ("clone3",)),')],
+    "m50_socketpair_domain_only": [(SC, "                (BPF_JEQ_K, 2, 0, SOCK_STREAM),", "                (BPF_JGE_K, 2, 0, 0),")],
+    "m51_socketpair_type_not_masked": [(SC, "                (BPF_ALU_AND_K, 0, 0, 0xFFFFFFFF & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)),", "                (BPF_ALU_AND_K, 0, 0, 0xFFFFFFFF),")],
+    # ---- S2b extra: the BPF builder, the classification and the install
+    "b01_jump_offset_off_by_one": [(SC, "        prog.append((BPF_JGT_K, len(block), 0, hi))", "        prog.append((BPF_JGT_K, len(block) - 1, 0, hi))")],
+    "b02_jge_instead_of_jgt": [(SC, "        prog.append((BPF_JGT_K, len(block), 0, hi))", "        prog.append((BPF_JGE_K, len(block), 0, hi))")],
+    "b03_runs_merge_across_actions": [(SC, "            while hi + 1 <= tab[\"max\"] and cls[hi + 1][1] == action:", "            while hi + 1 <= tab[\"max\"] and cls[hi + 1][1] in ACTION_RET:")],
+    "b04_args_high_word_loaded": [(SC, "    return 16 + 8 * i", "    return 20 + 8 * i")],
+    "b05_gaps_allowed": [(SC, '("X2", NOSYS, None)', '("X2", ALLOW, None)')],
+    "b06_tioclinux_not_checked": [(SC, "                (BPF_JEQ_K, 1, 0, TIOCLINUX),", "                (BPF_JEQ_K, 1, 0, TIOCSTI),")],
+    "b07_clone_mask_misses_newuser": [(SC, "0x08000000 | 0x10000000 | 0x20000000", "0x08000000 | 0x20000000")],
+    "b08_tgid_zero_allowed": [(SC, "                (BPF_JEQ_K, 2, 0, 0),\n                (BPF_JGE_K, 1, 0, SIGN_BIT),", "                (BPF_JEQ_K, 2, 0, 0xFFFFFFFF),\n                (BPF_JGE_K, 1, 0, SIGN_BIT),")],
+    "b09_which_not_checked": [(SC, "            (BPF_JEQ_K, 0, 3, which),", "            (BPF_JGE_K, 0, 3, 0),")],
+    "b10_unclassified_name_allowed": [(SC, "    if missing:\n        raise PolicyError", "    if False:\n        raise PolicyError"),
+                                      (SC, "        out[nr] = (owner[name][0], owner[name][1], name) if name is not None", "        out[nr] = (owner.get(name, (\"X1\", ALLOW))[0], owner.get(name, (\"X1\", ALLOW))[1], name) if name is not None")],
+    "b11_duplicate_name_accepted": [(SC, "            if n in owner:\n                raise PolicyError", "            if False:\n                raise PolicyError")],
+    "b12_fall_through_not_detected": [(SC, '            raise PolicyError("argument block falls through")', "            continue")],
+    "b13_kill_only_pid_minus_one": [(SC, '    if kind == "pid_signed":        # S1: pid < 0 (signed low word) -> EPERM\n        return [(BPF_LD_W_ABS, 0, 0, off_arg_lo(0)),\n                (BPF_JGE_K, 1, 0, SIGN_BIT),',
+                                     '    if kind == "pid_signed":        # S1: pid < 0 (signed low word) -> EPERM\n        return [(BPF_LD_W_ABS, 0, 0, off_arg_lo(0)),\n                (BPF_JEQ_K, 1, 0, 0xFFFFFFFF),')],
+    "b14_seqpacket_refused": [(SC, "                (BPF_JEQ_K, 1, 0, SOCK_SEQPACKET),", "                (BPF_JEQ_K, 1, 0, 2),")],
+    "b15_install_arch_not_checked": [(B, '    if not arch_ok():\n        raise _Stage("seccomp", errno.EINVAL)', '    if False:\n        raise _Stage("seccomp", errno.EINVAL)')],
+    "b16_install_nnp_not_checked": [(B, "    if _libc.prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1:", "    if False:")],
+    "b17_killed_by_policy_not_reported": [(B, "                  killed_by_policy=raw[\"signal\"] == signal.SIGSYS,", "                  killed_by_policy=False,")],
+    "b18_hook_not_wired": [(B, "SECCOMP_INSTALL = install_seccomp ", "SECCOMP_INSTALL = None ")],
+    "b19_filter_installed_before_landlock": [(B, '        _landlock(grants, abi)\n        stage = "caps"', '        stage = "seccomp"\n        if SECCOMP_INSTALL is not None:\n            SECCOMP_INSTALL()\n        _landlock(grants, abi)\n        stage = "caps"')],
 }
 # Expected survivors, each with the reason it cannot change observable behaviour (B13-S1-DECISIONS.md "S1b results").
 EQUIVALENT = {
@@ -169,7 +214,7 @@ EQUIVALENT = {
                                "realpath leaves the workdir (x25), which is never within_policy (outside_grant without it, a stop-list hit "
                                "with it), so the precheck refuses first; the runner check is defense in depth for a future analyze change.",
 }
-MODS_RUNNER = ["tests.test_bsh_runner", "tests.test_no_runner"]      # S2a mutants (m07-m21, m41, m44, m60*, r*): the runner's tests
+MODS_RUNNER = ["tests.test_bsh_runner", "tests.test_no_runner", "tests.test_bsh_seccomp"]   # S2a/S2b mutants (B or SC): the runner's tests
 MODS = ["tests.test_bsh", "tests.test_bsh_s1b", "tests.test_no_runner", "tests.test_autonomy_gate", "tests.test_autonomy_schemas", "tests.test_b0b_review", "tests.test_b0d_review", "tests.test_b0f_review"]
 
 
@@ -194,7 +239,7 @@ def one(mid, src, base):
                 return "%s BADPATCH count=%d (%s)" % (mid, text.count(old), f)
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text.replace(old, new))
-        runner = any(f == B for f, _o, _n in M[mid])
+        runner = any(f in (B, SC) for f, _o, _n in M[mid])
         env = dict(os.environ, BSH_RACE_N=os.environ.get("BSH_RACE_N", "200"))         # the race test at N=200 per mutant (N=2000 in make test)
         r = subprocess.run([sys.executable, "-m", "unittest"] + (MODS_RUNNER if runner else MODS), cwd=dst, capture_output=True, text=True,
                            timeout=1800, env=env, stdin=subprocess.DEVNULL)

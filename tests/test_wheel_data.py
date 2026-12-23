@@ -1,4 +1,5 @@
-"""The built wheel must ship the autonomy data (core/data/capabilities.json, schemas/autonomy/*.json) where the loaders look for them.
+"""The built wheel must ship the autonomy data (core/data/capabilities.json, schemas/autonomy/*.json) and, since B13 S2b (0.25.22), the
+pinned seccomp syscall table (core/data/seccomp_x86_64.json, loaded by core/bsh_seccomp.py) where the loaders look for them.
 Builds a wheel in a temp dir, installs it into a CLEAN venv, and loads the registry + every autonomy schema through the public loaders
 from a neutral cwd. Skips (loudly) only when pip/venv build tooling is unavailable."""
 import glob, json, os, subprocess, sys, tempfile, unittest
@@ -25,7 +26,11 @@ names = sorted(os.listdir(sc.AUTONOMY_SCHEMAS))
 assert names, "no autonomy schemas installed"
 for n in names:
     assert isinstance(sc.load_autonomy(n), dict), n
-print(json.dumps({"revision": pol.revision(reg), "registry": pol.REGISTRY_PATH, "schemas": names}))
+from core import bsh_seccomp
+assert os.path.abspath(bsh_seccomp.TABLE_PATH) == os.path.join(root, "core", "data", "seccomp_x86_64.json"), bsh_seccomp.TABLE_PATH
+bsh_seccomp.classify()
+print(json.dumps({"revision": pol.revision(reg), "registry": pol.REGISTRY_PATH, "schemas": names, "seccomp_rev": bsh_seccomp.seccomp_rev(),
+                  "seccomp_program": bsh_seccomp.program_sha256()}))
 '''
 
 
@@ -51,6 +56,8 @@ class WheelData(unittest.TestCase):
             out = json.loads(r.stdout.strip().splitlines()[-1])
             self.assertEqual(out["revision"], REVISION, "registry content changed by the move (policy_revision differs)")
             self.assertEqual(out["schemas"], sorted(os.path.basename(p) for p in glob.glob(os.path.join(KIT, "schemas", "autonomy", "*.json"))))
+            from core import bsh_seccomp
+            self.assertEqual((out["seccomp_rev"], out["seccomp_program"]), (bsh_seccomp.seccomp_rev(), bsh_seccomp.program_sha256()))
 
     def test_source_registry_revision_unchanged_and_no_policy_dir(self):
         from core import autonomy_policy as pol

@@ -1,7 +1,8 @@
 """B13 S2a: the tier-L runner of the bounded shell (`mcp__kit__bsh`), profiles `read_only` and `write_worktree` only.
 
-NOT ENABLED FOR AGENTS. `run()` refuses every call (`reason: disabled`, `enabled: false`) until stage S2b installs the seccomp filter
-(design section 5.5) through `SECCOMP_INSTALL`; flipping `ENABLED` alone does not enable it. No MCP tool, loop or executor imports this
+NOT ENABLED FOR AGENTS. `run()` refuses every call (`reason: disabled`, `enabled: false`). S2b (0.25.22) installs the seccomp filter of
+design section 5.5 through `SECCOMP_INSTALL` (`install_seccomp`, program built by core/bsh_seccomp.py; docs/autonomy/B13-S2B-DECISIONS.md),
+but `ENABLED` stays False: enabling needs an independent review first (BACKLOG AUT-73). No MCP tool, loop or executor imports this
 module (tests/test_no_runner.py pins that). `build_test` is ALWAYS refused (`confinement_insufficient`).
 
 What one call does (docs/autonomy/B13-S2A-DECISIONS.md; the maintainers' private B13 design note (not in this repo), v4 sections 2 (b), 3.2, 3.3, 5.4a):
@@ -15,7 +16,7 @@ What one call does (docs/autonomy/B13-S2A-DECISIONS.md; the maintainers' private
      local-config closed-world allowlist (GIT_LOCAL_KEYS; include/includeIf/config.worktree refused) and the linked-worktree check;
   4. the child: new session, stdin /dev/null, only fds 0/1/2 (close_range), Landlock (ABI >= 4, every FS right of the ABI and TCP
      bind/connect handled, grant sets of 5.4a only), PR_SET_NO_NEW_PRIVS, capabilities dropped, rlimits with hard = soft (CPU, AS,
-     FSIZE, NOFILE, NPROC, CORE = 0), [S2b seccomp hook], fexecve. A supervisor process (PR_SET_CHILD_SUBREAPER) enforces the wall clock
+     FSIZE, NOFILE, NPROC, CORE = 0), the seccomp filter (S2b), fexecve. A supervisor process (PR_SET_CHILD_SUBREAPER) enforces the wall clock
      (SIGTERM, grace, SIGKILL to the group), kills every remaining descendant (orphans included), caps output AFTER redaction;
   5. a private scratch root per call (0700, runner-owned, NOT granted) for HOME/TMPDIR, removed afterwards.
 
@@ -23,10 +24,9 @@ Linux x86_64 only (syscall numbers); anything else is refused. Behaviour verifie
 import base64, ctypes, errno, fcntl, hashlib, json, math, os, platform, pwd, re, resource, select, shutil, signal, stat, sys, tempfile, time
 from contextlib import contextmanager
 
-from core import autonomy_codes as codes, autonomy_gate as gate, autonomy_policy as pol, gitdir, safety
+from core import autonomy_codes as codes, autonomy_gate as gate, autonomy_policy as pol, bsh_seccomp, gitdir, safety
 
-ENABLED = False                 # S2a: never enabled for agents; S2b flips it together with SECCOMP_INSTALL
-SECCOMP_INSTALL = None          # S2b hook: a no-argument callable run in the child AFTER Landlock and rlimits, right BEFORE fexecve
+ENABLED = False                 # never enabled for agents in S2a/S2b; flipping it needs an independent review (AUT-73)
 PROFILES = ("read_only", "write_worktree")
 SEARCH_DIRS = ("/usr/bin", "/bin")
 TRUSTED_EXE_OWNERS = frozenset({0})
@@ -44,9 +44,10 @@ W_TREE = R_DIR | MAKE_DIR | MAKE_REG | REMOVE_DIR | REMOVE_FILE | REFER     # 5.
 DEV_NULL = READ_FILE | WRITE_FILE | TRUNCATE
 TOOLCHAIN = ("/usr", "/lib", "/lib64", "/bin", "/etc/ld.so.cache")          # read + exec; nothing else of the host is granted
 _SYS = {"landlock_create_ruleset": 444, "landlock_add_rule": 445, "landlock_restrict_self": 446, "close_range": 436, "capset": 126,
-        "execveat": 322}
+        "execveat": 322, "seccomp": 317}
 AT_SYMLINK_NOFOLLOW = 0x100
-PR_SET_CHILD_SUBREAPER, PR_SET_NO_NEW_PRIVS, PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL = 36, 38, 47, 4
+PR_SET_CHILD_SUBREAPER, PR_SET_NO_NEW_PRIVS, PR_GET_NO_NEW_PRIVS, PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL = 36, 38, 39, 47, 4
+SECCOMP_SET_MODE_FILTER = 1
 LANDLOCK_CREATE_RULESET_VERSION, LANDLOCK_RULE_PATH_BENEATH = 1, 1
 
 LIMITS = {"wall_s": 30.0, "grace_s": 2.0, "cpu_s": 20, "as_bytes": 2 << 30, "fsize_bytes": 64 << 20, "nofile": 64, "nproc_headroom": 64,
@@ -94,6 +95,35 @@ class _PathBeneath(ctypes.Structure):
     _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
 
 
+class _SockFprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]      # struct sock_fprog (the pointer is 8-aligned)
+
+
+# ------------------------------------------------------------------ S2b: the 5.5 seccomp filter (docs/autonomy/B13-S2B-DECISIONS.md E3/E4)
+_FILTER = bsh_seccomp.program()                 # compiled once at import, in the parent; the child only passes a pointer
+FILTER_REV = bsh_seccomp.seccomp_rev()          # sha256 of the pinned table (design: seccomp_rev)
+FILTER_PROGRAM = bsh_seccomp.program_sha256()   # sha256 of the program bytes (a class-table change shows here)
+
+
+def install_seccomp(prog=None):
+    """In the CHILD, after Landlock (which set no_new_privs), right before exec: seccomp(SECCOMP_SET_MODE_FILTER, 0, prog). Raises
+    _Stage("seccomp", errno) on a non-x86_64 host, without no_new_privs, or on any kernel refusal; the caller then never execs."""
+    if not arch_ok():
+        raise _Stage("seccomp", errno.EINVAL)
+    if _libc.prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1:
+        raise _Stage("seccomp", errno.EPERM)
+    data = _FILTER if prog is None else prog
+    if not data or len(data) % 8:
+        raise _Stage("seccomp", errno.EINVAL)
+    buf = ctypes.create_string_buffer(data, len(data))
+    fp = _SockFprog(len(data) // 8, ctypes.addressof(buf))
+    if _libc.syscall(ctypes.c_long(_SYS["seccomp"]), ctypes.c_uint(SECCOMP_SET_MODE_FILTER), ctypes.c_uint(0), ctypes.byref(fp)) != 0:
+        raise _Stage("seccomp", ctypes.get_errno() or errno.EINVAL)
+
+
+SECCOMP_INSTALL = install_seccomp   # the S2a hook, now wired: run in the child AFTER Landlock and rlimits, right BEFORE fexecve
+
+
 def _enabled():
     return ENABLED is True and SECCOMP_INSTALL is not None
 
@@ -119,7 +149,7 @@ def tier():
     abi = landlock_abi()
     ok = arch_ok() and abi >= 4
     return {"tier": "L" if ok else "none", "landlock_abi": abi, "arch": platform.machine(), "kernel": platform.release(), "enabled": _enabled(),
-            "seccomp": "absent (S2b)" if SECCOMP_INSTALL is None else "installed",
+            "seccomp": "absent" if SECCOMP_INSTALL is None else "installed", "seccomp_rev": FILTER_REV, "seccomp_program": FILTER_PROGRAM,
             "reason": None if ok else ("not x86_64 Linux" if not arch_ok() else "Landlock ABI %d < 4" % abi), "executables": executables()}
 
 
@@ -145,7 +175,8 @@ def executables():
 
 def _result(**kw):
     r = {"enabled": _enabled(), "status": "refused", "reason": None, "exit_code": None, "signal": None, "stdout": "", "stderr": "",
-         "truncated": {"stdout": False, "stderr": False}, "bytes": {"stdout": 0, "stderr": 0}, "killed_by_limit": False, "orphans_killed": 0,
+         "truncated": {"stdout": False, "stderr": False}, "bytes": {"stdout": 0, "stderr": 0}, "killed_by_limit": False, "killed_by_policy": False,
+         "orphans_killed": 0,
          "duration_s": None, "argv": None, "env": None, "grants": None, "backend": None, "scratch": None, "rule": None, "fingerprint": None}
     r.update(kw)
     return r
@@ -467,7 +498,8 @@ def _precheck_and_execute(call, args, reg, ctx, grants, dec, workdir, abi, limit
             os.close(cfd)
         st = os.lstat(scratch)
         res.update(argv=argv, env=env, grants=[[p, a] for p, a in gr], rule=((redo.get("action") or {}).get("bsh") or {}).get("rule"), fingerprint=redo["fingerprint"],
-                   backend={"tier": "L", "landlock_abi": abi, "filter_rev": None, "exe": target, "exec_mode": mode},
+                   backend={"tier": "L", "landlock_abi": abi, "filter_rev": FILTER_REV if SECCOMP_INSTALL is not None else None,
+                            "filter_program": FILTER_PROGRAM if SECCOMP_INSTALL is not None else None, "exe": target, "exec_mode": mode},
                    scratch={"root": scratch, "mode_before": mode_before, "mode_after": stat.S_IMODE(st.st_mode), "owned": st.st_uid == os.geteuid()})
         return res
     finally:
@@ -531,6 +563,7 @@ def execute(exe_fd, argv, env, cwd_fd, grants, limits=None, exe_name=None, exe_i
     if raw.get("status") != "ran":
         return _result(reason=raw.get("reason") or "spawn_failed", stage=raw.get("stage"))
     out = _result(status="ran", exit_code=raw["exit_code"], signal=raw["signal"], killed_by_limit=raw["killed_by_limit"],
+                  killed_by_policy=raw["signal"] == signal.SIGSYS,
                   orphans_killed=raw["orphans_killed"], duration_s=raw["duration_s"], bytes=raw["bytes"])
     for s in ("stdout", "stderr"):
         out[s], out["truncated"][s] = _stream(base64.b64decode(raw["raw"][s]), raw["bytes"][s], lim)

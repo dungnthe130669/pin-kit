@@ -10,7 +10,10 @@ guarantees that still matter while the runner is NOT enabled for agents:
       or confine a process for the bounded shell); bin/kit-bsh itself executes nothing (it only calls bsh.run);
   (c) NO module of the loop, executor, adapter, provider or MCP paths (core/, adapters/, providers/, every bin/ script) imports core.bsh;
       the one allowed importer is bin/kit-bsh (wiring the runner into the loop is stage S6, a reviewed change that edits this file);
-  (d) `bsh.ENABLED` is False, `bsh.SECCOMP_INSTALL` is None (S2b) and `bsh.run()` refuses every call with `enabled: false`;
+  (d) `bsh.ENABLED` is False and `bsh.run()` refuses every call with `enabled: false`. CHANGED DELIBERATELY in S2b (0.25.22):
+      `bsh.SECCOMP_INSTALL` now holds the 5.5 filter install (`bsh.install_seccomp`) instead of None, and the refusal is pinned WITH it
+      wired (docs/autonomy/B13-S2B-DECISIONS.md E5); the filter's builder core/bsh_seccomp.py is pure (no execution import or call:
+      it is NOT in KNOWN_EXECUTING, so the scan below fails if it ever gains one);
   (e) no other runner module exists (core/bsh_runner.py stays absent).
 Why: S2a must ship the runner without making it reachable; S2b (seccomp) and S6 (wiring) are separate reviewed stages.
 
@@ -156,12 +159,12 @@ class NoRunner(unittest.TestCase):
         self.assertEqual(importers, [RUNNER_CLI])
 
     def test_runner_not_enabled(self):
-        """(d) the guard: disabled constant, no seccomp hook, every call refused with enabled: false."""
+        """(d) the guard: disabled constant, the seccomp hook wired (S2b), every call still refused with enabled: false."""
         import sys
         sys.path.insert(0, KIT)
         from core import bsh
         self.assertIs(bsh.ENABLED, False)
-        self.assertIsNone(bsh.SECCOMP_INSTALL)
+        self.assertIs(bsh.SECCOMP_INSTALL, bsh.install_seccomp)       # S2b: the filter is wired, the runner is still refused
         r = bsh.run({"call": {"tool": "mcp__kit__bsh", "args": {"profile": "read_only", "argv": ["ls"]}}})
         self.assertEqual((r["status"], r["reason"], r["enabled"]), ("refused", "disabled", False))
 
