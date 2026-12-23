@@ -574,6 +574,7 @@ def run_case(fn):
     if pid == 0:
         os.close(r)
         try:
+            os.setpgid(0, 0)             # its own process group: group-directed cases (PRIO_PGRP, kill(0)) reach only this process
             out = fn()
         except OSError as e:
             out = errno.errorcode.get(e.errno, str(e.errno))
@@ -862,7 +863,8 @@ class Live(unittest.TestCase):
     def test_seccomp_priority_s5(self):
         self.rows("S5")
         self.assertEqual(self.fobs["sentinel_nice"], self.fobs["sentinel_nice_before"])
-        self.assertNotEqual(self.cobs["sentinel_nice"], self.cobs["sentinel_nice_before"], "control: the sentinel is reniced without the filter")
+        if self.cobs["sentinel_nice_before"] < 19:          # a test process already at nice 19 leaves no room to show the renice
+            self.assertEqual(self.cobs["sentinel_nice"], 19, "control: the sentinel is reniced without the filter")
 
     def test_seccomp_ptrace_t1_memory_t2(self):
         self.rows("T1", "T2")

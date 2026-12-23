@@ -181,4 +181,58 @@ N  ret ERRNO(ENOSYS)               X2: every number above the table max
 
 ## Results
 
-(filled in after the runs)
+Base: the S2a tree (0.25.21). Host: the x86_64 Linux development machine of S2a (Landlock ABI 4); no CI run (GitHub Actions is off for
+this change; the CI tier line is not available).
+
+- **Failing-before:** `tests/test_bsh_seccomp.py` copied onto an export of the base tree: `Ran 44 tests ... FAILED (failures=44)`, every
+  one `core/bsh_seccomp.py does not exist (S2b not implemented)`, none skipped. The deliberately changed S2a tests on the same base:
+  `test_disabled_constant_and_seccomp_hook_wired`, `test_runner_not_enabled` (ERROR: no `install_seccomp`), `test_landlock_denies_tcp_connect`
+  (the filtered half: `EACCES`, not `EPERM`) and `test_tier_record` FAIL.
+- **Probe (`tests/test_bsh_seccomp.py --probe`, filtered + control run):** items 3 (29 cases), 6 (5), 11 (4), 12 (2), 13 (12), 14 (12),
+  15 (18), 16 (5), 17 (2), 19 (runner path: `ls`, `wc -c`, `git status --short`) all PASS. Kernel-equal cases (same result without the
+  filter, named in the test): AF_PACKET `socket`, `fchmod` of a root-owned file (DAC), the three P5 address cases (EISCONN / delivered to
+  the peer), the allow cases, the X2 numbers. Every other case's control result differs (e.g. `socket` ok, `chmod` ok and the canary's
+  mode changed, the sentinel reniced to 19, `clone3` EINVAL, x32 ENOSYS, the canaries received data on the control run).
+- **Live filter facts:** the exec'd program reads `Seccomp: 2`, `Seccomp_filters: 1`, `NoNewPrivs: 1`; a grandchild inherits the filter;
+  an x32 call ends the child with SIGSYS and `killed_by_policy: true`; three kernel-rejected programs and an empty one give `refused` /
+  `confinement_failed` / stage `seccomp` with nothing executed.
+- **Flake found and fixed while testing:** with several suites in parallel the probe child's `fork()` hit `EAGAIN` from the S2a per-uid
+  `RLIMIT_NPROC` headroom (64 over the uid's task count at spawn; AUT-74). The probe tests now pass `nproc_headroom` 4096 and retry `fork`
+  on `EAGAIN`; 6 parallel runs of `test_bsh_runner` + `test_no_runner` + `test_bsh_seccomp` then passed.
+- **Cross-test interference found and fixed:** in the mutation run (8 mutants at once, one process group), the S2a mutant
+  `r06_no_new_session` removes the child's `setsid()`, so its control run's `setpriority(PRIO_PGRP, 0, 19)` reniced the harness's whole
+  process group; sentinels spawned afterwards by other workers started at nice 19 and their "control reniced the sentinel" check failed
+  (an extra failure listed for unrelated mutants, each of which also had its designed killing test). Each probe sub-fork now calls
+  `setpgid(0, 0)` first (group-directed cases reach only itself, whatever the runner does), and the control renice check runs only when
+  the sentinel starts below 19. Re-running `r06` together with the 7 affected mutants: each killed only by its designed test. The
+  numbers below are from the full rerun after both fixes.
+- **Regression (default gate behaviour unchanged):** `scripts/b0i_regression.py --compare <base export> <tip export>` with the OLD script
+  and with the NEW script (identical file): 111 cases, `unintended widenings: 0`, `expected tightenings missing: 0`, `RELAXED (reviewed
+  delta) moved: 0`, `expected relaxations missing: 0`; `--kit` on both exports gives byte-identical JSON lines (sha256 `65950816d6518fe7...`
+  both, the same value S2a recorded).
+- **Mutation (`tests/b13_mutation.py`, all 147 on the final tree, 8 jobs, about 27 min):** `147 mutant(s), 145 KILLED, documented
+  equivalent: s03_control_reason_dropped r12_cwd_containment_off, not killed: none` (the two equivalents are the S1b/S2a ones, unchanged).
+  S2b design rows (16): m29 (socket AF_UNIX allowed; killed by the N1 live test: `socket_unix`/`unix_connect` EPERM expected), m30/m31
+  (io_uring setup/enter allowed; test 22), m32 (arch check missing; test 21 + the interpreter), m33 (x32 check missing; test 21,
+  `killed_by_policy`), m34 (`chmod`/`fchmodat` allowed; test 23), m35 (`fchownat` allowed; test 23), m42a (prlimit64 loads the high word;
+  S4 live incl. the high-word pid, the interpreter, the low-word load check), m42b (prlimit64 unfiltered; S4), m43 (kill pid unsigned;
+  S1 live `kill(-1, 0)`), m45 (load failure ignored; test 25), m46 (SysV IPC allowed; I1), m48 (numbers above max allowed; test 24
+  offline part), m49 (clone3 EPERM; P2, the threads case), m50 (socketpair domain only; test 28 + N2), m51 (type not masked; N2 with
+  `SOCK_CLOEXEC`/`SOCK_NONBLOCK`): 16 KILLED. Own builder/install mutants (19): b01 jump offset -1, b02 `jge` for `jgt`, b03 runs merged
+  across actions, b04 high word loaded, b05 gaps allowed, b06 `TIOCLINUX` unchecked, b07 mask without `CLONE_NEWUSER`, b08 tgid 0
+  allowed, b09 `which` unchecked, b10 unclassified name allowed, b11 duplicate name accepted, b12 fall-through not detected, b13 kill
+  denies only -1, b14 seqpacket refused, b15 install without arch check, b16 install without the no_new_privs check, b17
+  `killed_by_policy` not reported, b18 hook not wired, b19 filter installed before Landlock: 19 KILLED. Every S2a runner mutant is now
+  run against `tests.test_bsh_seccomp` too and stays killed (m15 by the Landlock TCP test with the hook off).
+- **Suites (local, on the final tree):** `make test` `Ran 1624 tests ... OK` + CLI selftests, `ALL KIT TESTS OK`; `make adversarial`
+  `Ran 1263 tests ... OK` (incl. the S2a symlink-swap race at N=2,000 under the filter: `{"denied": 989, "inside": 1011, "leak": 0}`);
+  `make lint` 0 findings; `make hygiene` 0 hits; `make dist` OK (sdist + wheel 0.25.22, wheel installed in a clean venv, install-check,
+  27 installed checks PASS); the built wheel contains `core/data/seccomp_x86_64.json` and `tests/test_wheel_data.py` loads it (and the
+  same `seccomp_rev` / program sha256) from an installed wheel. The last edit after these runs is this Results text (hygiene, lint and the
+  BACKLOG anchor test re-run after it).
+- **Grep of the non-test diff** for `landlock|seccomp|prctl|subprocess|os.exec|fexecve`: `core/bsh.py` (the install: `prctl(PR_GET_NO_NEW_PRIVS)`,
+  the `seccomp` syscall number, `install_seccomp`, `SECCOMP_INSTALL = install_seccomp`, `FILTER_REV`, docstrings/comments naming
+  fexecve and the filter; no `subprocess`, no new exec call); `core/bsh_seccomp.py` (the syscall NAMES `prctl`, `arch_prctl`, `seccomp`,
+  `landlock_*` as data in the class rows, `seccomp_rev()`, `TABLE_PATH`, docstrings; no execution import or call, enforced by
+  `tests/test_no_runner.py`); `core/data/seccomp_x86_64.json` (the same names as table data); `scripts/gen_seccomp_table.py` (docstring
+  and help text); `Makefile` (the module name `tests.test_bsh_seccomp`); `CHANGELOG.md`, `docs/BACKLOG.md`, this document (prose).
