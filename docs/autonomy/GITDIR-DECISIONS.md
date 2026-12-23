@@ -641,7 +641,7 @@ allowlist (`git_config_allowlist`) is unchanged: no entry added or widened. Each
 
 - **Chosen.** `imap.tunnel`, `instaweb.httpd`, `instaweb.browser` (the review's three), plus `instaweb.modulePath` (a directory of
   modules Apache loads: code) and `help.browser` (a browser tool name, like the already-listed `web.browser`) are program keys.
-- **Re-derivation (not an audit of git's source).** Source: `git help config` / git-config(1) of the installed git 2.43.0 (616 key
+- **Re-derivation (not an audit of git's source).** Source: `git help config` / git-config(1) of git 2.43.0 (616 key
   headings). Checked: every heading whose name contains command, cmd, program, hook, helper, path, tool, editor, browser, viewer, tunnel,
   httpd, proxy, askpass, filter, exec, shell, script, driver, pager or sign, and every heading whose description says command, program,
   executable, script, shell, run, invoke, helper, binary, tool, browser, editor, pager, viewer, daemon, tunnel, httpd or hook (about 230
