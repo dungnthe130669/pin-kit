@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "layer": "project",
+  "default_model": "claude-haiku-5-5",
+  "tags": [
+    "project-checkout"
+  ],
+  "agents": {
+    "allowed_adapters": [
+      "claude-code"
+    ]
+  },
+  "policy": {
+    "allowed_models": [
+      "claude-haiku-5-5",
+      "claude-sonnet-5-5"
+    ],
+    "max_cost_per_run": 1.0
+  }
+}

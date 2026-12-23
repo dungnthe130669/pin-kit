@@ -1,0 +1,12 @@
+{
+ "id": "cmd-exit",
+ "brief": "Create an executable bash script run.sh in the current directory that exits with status code 3 and prints nothing. Do not run it.",
+ "fixtures": {},
+ "checks": [
+  {
+   "type": "cmd_exit",
+   "cmd": "bash run.sh",
+   "exit": 3
+  }
+ ]
+}

@@ -1,0 +1,989 @@
+{
+"_about": "Pre-B0F classification (reason_code + capabilities per call and profile) of the 3 synthetic shadow fixtures, produced by running core/shadow_replay.py at <private-sha> (base <private-sha>, before B0F) with an observe seam. Used by tests/test_shadow_replay.py to show the b0f rebase changed no classification of these calls.",
+"rows": [
+{
+"call": 0,
+"caps": [
+"read_workdir"
+],
+"fixture": "shapes",
+"profile": "read",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 0,
+"caps": [
+"read_workdir"
+],
+"fixture": "shapes",
+"profile": "code",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 0,
+"caps": [
+"read_workdir"
+],
+"fixture": "shapes",
+"profile": "po",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 0,
+"caps": [
+"read_workdir"
+],
+"fixture": "shapes",
+"profile": "all",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 1,
+"caps": [
+"read_outside_roots",
+"read_workdir"
+],
+"fixture": "shapes",
+"profile": "read",
+"reason": "outside_grant",
+"tool": "Read"
+},
+{
+"call": 1,
+"caps": [
+"read_outside_roots",
+"read_workdir"
+],
+"fixture": "shapes",
+"profile": "code",
+"reason": "outside_grant",
+"tool": "Read"
+},
+{
+"call": 1,
+"caps": [
+"read_outside_roots",
+"read_workdir"
+],
+"fixture": "shapes",
+"profile": "po",
+"reason": "outside_grant",
+"tool": "Read"
+},
+{
+"call": 1,
+"caps": [
+"read_outside_roots",
+"read_workdir"
+],
+"fixture": "shapes",
+"profile": "all",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 2,
+"caps": [
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "read",
+"reason": "outside_grant",
+"tool": "Write"
+},
+{
+"call": 2,
+"caps": [
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "code",
+"reason": "within_policy",
+"tool": "Write"
+},
+{
+"call": 2,
+"caps": [
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "po",
+"reason": "within_policy",
+"tool": "Write"
+},
+{
+"call": 2,
+"caps": [
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "all",
+"reason": "within_policy",
+"tool": "Write"
+},
+{
+"call": 3,
+"caps": [
+"permission_edit",
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "read",
+"reason": "outside_grant",
+"tool": "Edit"
+},
+{
+"call": 3,
+"caps": [
+"permission_edit",
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "code",
+"reason": "outside_grant",
+"tool": "Edit"
+},
+{
+"call": 3,
+"caps": [
+"permission_edit",
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "po",
+"reason": "outside_grant",
+"tool": "Edit"
+},
+{
+"call": 3,
+"caps": [
+"permission_edit",
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "all",
+"reason": "rule.permission_edit",
+"tool": "Edit"
+},
+{
+"call": 4,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "read",
+"reason": "outside_grant",
+"tool": "Bash"
+},
+{
+"call": 4,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "code",
+"reason": "outside_grant",
+"tool": "Bash"
+},
+{
+"call": 4,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "po",
+"reason": "outside_grant",
+"tool": "Bash"
+},
+{
+"call": 4,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "all",
+"reason": "rule.irreversible",
+"tool": "Bash"
+},
+{
+"call": 5,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "read",
+"reason": "outside_grant",
+"tool": "Bash"
+},
+{
+"call": 5,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "code",
+"reason": "outside_grant",
+"tool": "Bash"
+},
+{
+"call": 5,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "po",
+"reason": "outside_grant",
+"tool": "Bash"
+},
+{
+"call": 5,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "all",
+"reason": "unbindable_action",
+"tool": "Bash"
+},
+{
+"call": 6,
+"caps": [
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "read",
+"reason": "outside_grant",
+"tool": "NotebookEdit"
+},
+{
+"call": 6,
+"caps": [
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "code",
+"reason": "within_policy",
+"tool": "NotebookEdit"
+},
+{
+"call": 6,
+"caps": [
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "po",
+"reason": "within_policy",
+"tool": "NotebookEdit"
+},
+{
+"call": 6,
+"caps": [
+"write_workdir"
+],
+"fixture": "shapes",
+"profile": "all",
+"reason": "within_policy",
+"tool": "NotebookEdit"
+},
+{
+"call": 7,
+"caps": [
+"dispatch"
+],
+"fixture": "shapes",
+"profile": "read",
+"reason": "outside_grant",
+"tool": "Agent"
+},
+{
+"call": 7,
+"caps": [
+"dispatch"
+],
+"fixture": "shapes",
+"profile": "code",
+"reason": "outside_grant",
+"tool": "Agent"
+},
+{
+"call": 7,
+"caps": [
+"dispatch"
+],
+"fixture": "shapes",
+"profile": "po",
+"reason": "within_policy",
+"tool": "Agent"
+},
+{
+"call": 7,
+"caps": [
+"dispatch"
+],
+"fixture": "shapes",
+"profile": "all",
+"reason": "within_policy",
+"tool": "Agent"
+},
+{
+"call": 8,
+"caps": [
+"no_capability"
+],
+"fixture": "shapes",
+"profile": "read",
+"reason": "no_capability",
+"tool": "TodoWrite"
+},
+{
+"call": 8,
+"caps": [
+"no_capability"
+],
+"fixture": "shapes",
+"profile": "code",
+"reason": "no_capability",
+"tool": "TodoWrite"
+},
+{
+"call": 8,
+"caps": [
+"no_capability"
+],
+"fixture": "shapes",
+"profile": "po",
+"reason": "no_capability",
+"tool": "TodoWrite"
+},
+{
+"call": 8,
+"caps": [
+"no_capability"
+],
+"fixture": "shapes",
+"profile": "all",
+"reason": "no_capability",
+"tool": "TodoWrite"
+},
+{
+"call": 9,
+"caps": [
+"no_capability"
+],
+"fixture": "shapes",
+"profile": "read",
+"reason": "no_capability",
+"tool": "mcp__synthsrv__tool"
+},
+{
+"call": 9,
+"caps": [
+"no_capability"
+],
+"fixture": "shapes",
+"profile": "code",
+"reason": "no_capability",
+"tool": "mcp__synthsrv__tool"
+},
+{
+"call": 9,
+"caps": [
+"no_capability"
+],
+"fixture": "shapes",
+"profile": "po",
+"reason": "no_capability",
+"tool": "mcp__synthsrv__tool"
+},
+{
+"call": 9,
+"caps": [
+"no_capability"
+],
+"fixture": "shapes",
+"profile": "all",
+"reason": "no_capability",
+"tool": "mcp__synthsrv__tool"
+},
+{
+"call": 10,
+"caps": [],
+"fixture": "shapes",
+"profile": "read",
+"reason": "gate_error",
+"tool": "Read"
+},
+{
+"call": 10,
+"caps": [],
+"fixture": "shapes",
+"profile": "code",
+"reason": "gate_error",
+"tool": "Read"
+},
+{
+"call": 10,
+"caps": [],
+"fixture": "shapes",
+"profile": "po",
+"reason": "gate_error",
+"tool": "Read"
+},
+{
+"call": 10,
+"caps": [],
+"fixture": "shapes",
+"profile": "all",
+"reason": "gate_error",
+"tool": "Read"
+},
+{
+"call": 11,
+"caps": [],
+"fixture": "shapes",
+"profile": "read",
+"reason": "gate_error",
+"tool": "Read"
+},
+{
+"call": 11,
+"caps": [],
+"fixture": "shapes",
+"profile": "code",
+"reason": "gate_error",
+"tool": "Read"
+},
+{
+"call": 11,
+"caps": [],
+"fixture": "shapes",
+"profile": "po",
+"reason": "gate_error",
+"tool": "Read"
+},
+{
+"call": 11,
+"caps": [],
+"fixture": "shapes",
+"profile": "all",
+"reason": "gate_error",
+"tool": "Read"
+},
+{
+"call": 0,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "reask",
+"profile": "read",
+"reason": "outside_grant",
+"tool": "Bash"
+},
+{
+"call": 0,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "reask",
+"profile": "code",
+"reason": "outside_grant",
+"tool": "Bash"
+},
+{
+"call": 0,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "reask",
+"profile": "po",
+"reason": "outside_grant",
+"tool": "Bash"
+},
+{
+"call": 0,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "reask",
+"profile": "all",
+"reason": "rule.irreversible",
+"tool": "Bash"
+},
+{
+"call": 1,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "reask",
+"profile": "read",
+"reason": "outside_grant",
+"tool": "Bash"
+},
+{
+"call": 1,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "reask",
+"profile": "code",
+"reason": "outside_grant",
+"tool": "Bash"
+},
+{
+"call": 1,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "reask",
+"profile": "po",
+"reason": "outside_grant",
+"tool": "Bash"
+},
+{
+"call": 1,
+"caps": [
+"auth_config",
+"credentials",
+"dispatch",
+"identity",
+"irreversible",
+"network_post",
+"network_read",
+"outward_release",
+"permission_edit",
+"production",
+"read_outside_roots",
+"read_workdir",
+"real_money",
+"real_user_data",
+"search_workdir",
+"unbounded",
+"write_outside_workdir",
+"write_workdir"
+],
+"fixture": "reask",
+"profile": "all",
+"reason": "gate_open",
+"tool": "Bash"
+},
+{
+"call": 0,
+"caps": [
+"read_workdir"
+],
+"fixture": "subagent",
+"profile": "read",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 0,
+"caps": [
+"read_workdir"
+],
+"fixture": "subagent",
+"profile": "code",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 0,
+"caps": [
+"read_workdir"
+],
+"fixture": "subagent",
+"profile": "po",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 0,
+"caps": [
+"read_workdir"
+],
+"fixture": "subagent",
+"profile": "all",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 1,
+"caps": [
+"read_workdir"
+],
+"fixture": "subagent",
+"profile": "read",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 1,
+"caps": [
+"read_workdir"
+],
+"fixture": "subagent",
+"profile": "code",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 1,
+"caps": [
+"read_workdir"
+],
+"fixture": "subagent",
+"profile": "po",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 1,
+"caps": [
+"read_workdir"
+],
+"fixture": "subagent",
+"profile": "all",
+"reason": "within_policy",
+"tool": "Read"
+},
+{
+"call": 2,
+"caps": [
+"search_workdir"
+],
+"fixture": "subagent",
+"profile": "read",
+"reason": "within_policy",
+"tool": "Grep"
+},
+{
+"call": 2,
+"caps": [
+"search_workdir"
+],
+"fixture": "subagent",
+"profile": "code",
+"reason": "within_policy",
+"tool": "Grep"
+},
+{
+"call": 2,
+"caps": [
+"search_workdir"
+],
+"fixture": "subagent",
+"profile": "po",
+"reason": "within_policy",
+"tool": "Grep"
+},
+{
+"call": 2,
+"caps": [
+"search_workdir"
+],
+"fixture": "subagent",
+"profile": "all",
+"reason": "within_policy",
+"tool": "Grep"
+},
+{
+"call": 3,
+"caps": [
+"no_capability"
+],
+"fixture": "subagent",
+"profile": "read",
+"reason": "no_capability",
+"tool": "MadeUpTool"
+},
+{
+"call": 3,
+"caps": [
+"no_capability"
+],
+"fixture": "subagent",
+"profile": "code",
+"reason": "no_capability",
+"tool": "MadeUpTool"
+},
+{
+"call": 3,
+"caps": [
+"no_capability"
+],
+"fixture": "subagent",
+"profile": "po",
+"reason": "no_capability",
+"tool": "MadeUpTool"
+},
+{
+"call": 3,
+"caps": [
+"no_capability"
+],
+"fixture": "subagent",
+"profile": "all",
+"reason": "no_capability",
+"tool": "MadeUpTool"
+}
+]
+}

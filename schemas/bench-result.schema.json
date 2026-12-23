@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pin-kit bench result",
+  "description": "One file per (solver or real agent) bench run. Missing data is null. cost_per_solved_usd is null when nothing was solved or cost is unknown, never 0. synthetic=true means the solver was a mock scenario (cost/tokens are synthetic). Subset of JSON Schema understood by kit-validate-record.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "bench_id",
+    "synthetic",
+    "adapter",
+    "solver",
+    "created_at",
+    "cases",
+    "aggregate"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "bench_id": {
+      "type": "string"
+    },
+    "synthetic": {
+      "type": "boolean"
+    },
+    "adapter": {
+      "type": "string"
+    },
+    "solver": {
+      "type": "string"
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$"
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "case_id",
+          "difficulty",
+          "solver",
+          "resolved",
+          "lifecycle_state",
+          "patch",
+          "cost_usd",
+          "wall_s"
+        ],
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]+$"
+          },
+          "difficulty": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kind": {
+            "type": "string"
+          },
+          "solver": {
+            "type": "string"
+          },
+          "run_name": {
+            "type": "string"
+          },
+          "baseline_fails": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "visible_pass": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "hidden_pass": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "resolved": {
+            "type": "boolean"
+          },
+          "lifecycle_state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "patch": {
+            "type": "object",
+            "required": [
+              "files",
+              "added",
+              "deleted"
+            ],
+            "properties": {
+              "files": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "added": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "deleted": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "tests_modified": {
+            "type": "boolean"
+          },
+          "turns": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "tokens": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "input": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cache_creation": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cache_read": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "output": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "wall_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "aggregate": {
+      "type": "object",
+      "required": [
+        "n",
+        "solved",
+        "pass_at_1",
+        "cost_per_solved_usd"
+      ],
+      "properties": {
+        "n": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "solved": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pass_at_1": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "total_cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cost_per_solved_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "mean_wall_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "total_patch_lines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_difficulty": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

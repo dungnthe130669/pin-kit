@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "pin-kit RESOLVED config (what `kit-config resolve` writes and `kit-run --config` / KIT_CONFIG reads)",
+  "description": "Separate contract from the layer schema (config.schema.json). Either the `kit-config resolve` document ({schema_version, config, violations, warnings, provenance?}) or a bare resolved config object; in BOTH forms a top-level integer schema_version equal to 2 is mandatory. Missing, legacy (1), future, boolean or non-integer versions are refused by core.run_lifecycle.load_config with a message naming the fix.",
+  "type": "object",
+  "required": ["schema_version"],
+  "properties": {
+    "schema_version": {"type": "integer", "enum": [2]},
+    "config": {"type": "object", "description": "the merged config (policy, tier, models, ...)"},
+    "violations": {"type": "array"},
+    "warnings": {"type": "array"},
+    "provenance": {"type": "object"}
+  }
+}

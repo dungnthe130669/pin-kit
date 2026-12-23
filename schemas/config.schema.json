@@ -1,0 +1,129 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "pin-kit layered config (one layer: org, team or project)",
+  "type": "object",
+  "required": ["schema_version"],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "enum": [2],
+      "description": "MANDATORY; this kit reads exactly 2 (a pre-0.15 v1 file is migrated with `kit-config upgrade`)"
+    },
+    "layer": {
+      "type": "string",
+      "description": "informational label; dropped from the resolved config"
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Monotonic: a lower layer may only tighten (deny wins). Looser values are ignored and reported as violations.",
+      "properties": {
+        "allowed_providers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "allowlist; resolved = intersection of layers"
+        },
+        "allowed_models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "allowlist; resolved = intersection"
+        },
+        "max_cost_per_run": {
+          "type": "number",
+          "minimum": 0,
+          "description": "USD ceiling; resolved = minimum"
+        },
+        "require_sandbox": {
+          "type": "boolean",
+          "description": "true forbids full-access runs; resolved = OR"
+        },
+        "secrets_policy": {
+          "enum": [
+            "off",
+            "scan-output",
+            "deny-on-detect",
+            "allow",
+            "redact",
+            "block"
+          ],
+          "description": "resolved = strictest (off < scan-output < deny-on-detect); allow/redact/block are legacy aliases"
+        },
+        "require_report": {
+          "type": "boolean",
+          "description": "resolved = OR"
+        },
+        "allow_nested_runs": {
+          "type": "boolean",
+          "description": "true lets a kit-run run start further runs; resolved = AND (a layer cannot grant what an outer layer denies)"
+        },
+        "eval_gate": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "min_pass_rate": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "resolved = maximum; activates the gate"
+            },
+            "max_age_days": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "resolved = minimum"
+            },
+            "suite": {
+              "type": "string",
+              "minLength": 1,
+              "description": "fixed by the first layer that sets it"
+            },
+            "results_dir": {
+              "type": "string",
+              "minLength": 1,
+              "description": "fixed by the first layer that sets it; relative = under the state dir"
+            }
+          }
+        }
+      }
+    },
+    "_comment": {
+      "description": "reserved informational key, dropped by the resolver"
+    },
+    "retention": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "kit-run gc defaults; monotonic: a lower layer may only shorten/lower",
+      "properties": {
+        "days": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "finished runs older than this are removable; resolved = minimum"
+        },
+        "max_bytes": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "size budget of <state>/runs; oldest finished runs removed first; resolved = minimum"
+        }
+      }
+    },
+    "audit": {
+      "type": "object",
+      "description": "audit.max_bytes = rotation threshold; audit.keep_days = kit-audit compact prunes rotated segments older than this (resolved = minimum)",
+      "properties": {
+        "max_bytes": {
+          "type": "number"
+        },
+        "keep_days": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    }
+  },
+  "additionalProperties": {
+    "description": "free-form generic keys: scalars override down, lists append (dedupe), maps deep-merge"
+  }
+}

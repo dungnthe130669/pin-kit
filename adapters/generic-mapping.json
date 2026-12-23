@@ -1,0 +1,19 @@
+{
+  "name": "mytool",
+  "executable": "mytool",
+  "api_style": "openai-chat",
+  "argv": ["mytool", "run", "{task}", "--model", "{model}", "--mode", "{sandbox}"],
+  "sandbox_map": {"read-only": "ro", "workspace-write": "rw", "full-access": "all"},
+  "log_glob": "{session_id}*.jsonl",
+  "turn_when": "usage",
+  "tool_when": "tool.name",
+  "result_when": "tool_result",
+  "fields": {
+    "timestamp": "ts", "model": "model", "tool_name": "tool.name", "tool_args": "tool.args", "call_id": "tool.id",
+    "result_ok": "tool_result.ok", "result_id": "tool_result.id",
+    "usage": {"input": "usage.in", "cache_read": "usage.cached", "cache_creation": "usage.cw", "output": "usage.out"}
+  },
+  "exit_codes": {"2": "usage-error"},
+  "capabilities": {"hooks": "no", "mcp": "no", "skills": "no", "subagents": "no", "sandbox_flags": "partial",
+                   "headless_json": "yes", "session_log": "yes", "token_usage": "yes"}
+}

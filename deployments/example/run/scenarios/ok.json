@@ -1,0 +1,1 @@
+{"name":"ok","mode":"ok","exit":0,"tokens":{"input":300,"output":80},"report":{"status":"done"},"default":[{"print":"did the work"},{"print_env":"KIT_RUN_PARENT"}]}

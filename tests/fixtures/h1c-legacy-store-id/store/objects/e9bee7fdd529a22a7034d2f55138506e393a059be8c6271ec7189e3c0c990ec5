@@ -1,0 +1,1 @@
+design note captured by the 0.25.12 kit: retries are capped at three per step.

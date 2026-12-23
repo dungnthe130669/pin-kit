@@ -1,0 +1,37 @@
+{
+  "adapter": "claude-code",
+  "cost": {
+    "currency": "USD",
+    "price_table": null,
+    "price_verified": false,
+    "usd": null
+  },
+  "cwd": "/w",
+  "ended_at": "2026-01-01T10:00:10Z",
+  "exit_code": 0,
+  "model_requested": "m-s",
+  "models_seen": [
+    "m-s"
+  ],
+  "name": "r1",
+  "outcome": "done",
+  "outcome_source": "report_json",
+  "parent": null,
+  "profile": null,
+  "report": null,
+  "schema_version": 1,
+  "session_id": null,
+  "started_at": "2026-01-01T10:00:00Z",
+  "tier": "sonnet",
+  "tokens": {
+    "cache_creation": 2,
+    "cache_read": 3,
+    "input": 1,
+    "output": 4
+  },
+  "trace": null,
+  "verified": {
+    "by": "none",
+    "ok": null
+  }
+}

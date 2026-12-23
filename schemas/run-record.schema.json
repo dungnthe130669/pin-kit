@@ -1,0 +1,286 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pin-kit run record",
+  "description": "One file per run: runs/<name>.json (schema_version 5; v1-v4 files load through core.upgrade.upgrade_record, archived schema in schemas/archive/). Missing data is null, never invented: unknown usage is tokens=null AND usage_known=false (never zeros; checked by core.run_record.validate). Subset of JSON Schema understood by kit-validate-record: type, enum, required, properties, items, pattern, minimum. Optional synthetic (true = produced by kit-sim/mock-agent, excluded from KPIs by default) and scenario (name of the scenario that produced it).",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "name",
+    "adapter",
+    "cwd",
+    "started_at",
+    "outcome",
+    "outcome_source",
+    "usage_known",
+    "usage_complete"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "enum": [
+        5
+      ]
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^(?!\\.)[A-Za-z0-9._-]{1,128}$"
+    },
+    "adapter": {
+      "type": "string",
+      "pattern": "^.+$"
+    },
+    "tier": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "description": "open tier identifier; validated against the resolved config's tier map by kit-run, not enumerated here"
+    },
+    "model_requested": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "models_seen": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "profile": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cwd": {
+      "type": "string"
+    },
+    "generation": {
+      "type": ["string", "null"],
+      "description": "Incarnation id of the run (0.17.0, additive/optional): a reused run NAME is a different generation. null = record written before 0.17.0."
+    },
+    "session_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "started_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "ended_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "exit_code": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "done",
+        "partial",
+        "failed",
+        "blocked",
+        "aborted",
+        "unknown",
+        "policy_violation"
+      ]
+    },
+    "outcome_source": {
+      "type": "string",
+      "enum": [
+        "report_json",
+        "md_marker",
+        "none"
+      ]
+    },
+    "outcome_reason": {
+      "type": ["string", "null"],
+      "enum": ["record-missing", "orphan-no-state", "still-running", "killed-or-crashed", "timeout", "report-unparseable", "report-schema-invalid", "report-empty", "md-marker-missing", "no-report-file", null],
+      "description": "Why an `unknown` outcome is unknown (closed code set, null default; only valid when outcome=unknown). Documented in docs/OUTCOME-REASONS.md; the set is a reference, extended only by a schema bump."
+    },
+    "queued_at": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "description": "When the run was requested/queued (v5). Lead time = ended_at - queued_at. null = not known; never derived from started_at."
+    },
+    "wait_kind": {
+      "type": ["string", "null"],
+      "enum": ["none", "human_gate", "calendar_gate", "dependency", "rate_limit", "unknown", null],
+      "description": "Dominant cause of idle time in the run's lead time (v5, closed set; core.run_record.WAIT_KINDS). none = known not to have waited; unknown = waited, cause not known; null = not known at all."
+    },
+    "wait_seconds": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "description": "Seconds of idle (non-working) time within queued_at -> ended_at (v5). Needs a wait_kind; 0 or null when wait_kind is none; never longer than the lead time. null = not known, never 0 by default."
+    },
+    "usage_by_model": {
+      "type": ["object", "null"],
+      "description": "Per-model token buckets {model: {input, cache_creation, cache_read, output}}; when present it must be non-empty and sum to `tokens` (the only safe basis for re-pricing a multi-model record). Checked by core.run_record.validate."
+    },
+    "turns_by_model": {
+      "type": ["object", "null"],
+      "description": "Per-turn buckets {model: [bucket objects]} for exactly the models of usage_by_model, summing to each model's total (long-context pricing is per turn)."
+    },
+    "unattributed_tokens": {
+      "type": ["object", "null"],
+      "description": "Token buckets of turns that reported usage but named no model. Non-zero => the record cannot be priced (kit-cost refuses, cost.usd null). null = every counted turn is attributable."
+    },
+    "verified": {
+      "type": "object",
+      "required": [
+        "by",
+        "ok"
+      ],
+      "properties": {
+        "by": {
+          "type": "string",
+          "enum": [
+            "eval",
+            "check",
+            "none"
+          ]
+        },
+        "ok": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "tokens": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "input": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cache_creation": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cache_read": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "output": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "cost": {
+      "type": "object",
+      "required": [
+        "usd",
+        "currency",
+        "price_verified"
+      ],
+      "properties": {
+        "usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "currency": {
+          "type": "string"
+        },
+        "price_table": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "price_verified": {
+          "type": "boolean"
+        }
+      }
+    },
+    "trace": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tool_calls": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "report": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "parent": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "synthetic": {
+      "type": "boolean"
+    },
+    "scenario": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "usage_known": {
+      "type": "boolean",
+      "description": "false = no usage data was available; tokens must then be null. true means SOME usage was observed (see usage_complete)"
+    },
+    "usage_complete": {
+      "type": "boolean",
+      "description": "true only if EVERY turn of the run reported usage (tokens is then a full total). false with usage_known=true = PARTIAL usage: tokens is a lower bound and must not be priced as the run's cost"
+    }
+  }
+}

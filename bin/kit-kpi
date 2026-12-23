@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""kit-kpi --records DIR [--json] [--include-synthetic]   (KPIs from run records; read-only)
+kit-kpi --records DIR --wait-report [--json]   (the avoidable waits - calendar_gate, human_gate - longest first; docs/TIME-AWARENESS.md)
+kit-kpi --state DIR [--sources PLUGIN.py] [--out FILE|-] [--outcome] [--selftest]
+State dir layout: reports/, briefs/, <name>.json. PLUGIN.py defines make_sources() (see core/kpi.py); omitted = no
+external data (those rows print UNAVAILABLE). Env: KIT_STATE_DIR as default for --state."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import importlib.util, json, os, sys, tempfile
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+from core import kpi, safety
+
+
+def load_plugin(path):
+    spec = importlib.util.spec_from_file_location("kit_sources_plugin", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.make_sources()
+
+
+class FakeSources:
+    def tier_of_model(self, model):
+        return next((t for t in ("haiku", "sonnet", "opus") if t in (model or "")), None)
+
+    def session_models(self):
+        import collections
+        return {"s1": collections.Counter({"claude-sonnet-x": 1})}
+
+    def tokens_by_lane(self):
+        return {"l": (1, 1, 1, 1)}
+
+    def cost_rows(self):
+        return iter([])
+
+
+def selftest():
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(d + "/reports"); os.makedirs(d + "/briefs/a"); os.makedirs(d + "/briefs/b")
+        safety.write_text_atomic(d + "/briefs/a/1.md", "x"); safety.write_text_atomic(d + "/briefs/a/2.md", "x"); safety.write_text_atomic(d + "/briefs/b/1.md", "x")
+        safety.write_text_atomic(d + "/reports/a.json", '{"name":"a","status":"done"}')
+        safety.write_text_atomic(d + "/reports/c.md", "text\nBLOCKED: no\n")
+        safety.write_json_atomic(d + "/a.json", {"session_id": "s1", "cwd": "/", "tier": "haiku"})
+        R = kpi.collect(d, FakeSources())
+        assert R["outcome_total"] == {"done": 1, "blocked": 1}, R["outcome_total"]
+        assert R["briefs_reused"] == 1 and R["briefs_no_report"] == ["b"]
+        assert R["tier_check"]["mismatch"] == 1 and R["tier_check"]["checked"] == 1
+        assert R["words_any"] == 1 and "UNAVAILABLE" in kpi.render(R)
+        assert kpi.collect(d)["tier_check"].startswith("UNAVAILABLE")
+    print("selftest OK")
+
+
+def main(a):
+    if "--selftest" in a:
+        selftest(); return 0
+    if "--records" in a:
+        from core import records_kpi
+        recs, bad = records_kpi.load_records(a[a.index("--records") + 1])
+        if "--wait-report" in a:
+            rows = records_kpi.wait_report([r for r in recs if "--include-synthetic" in a or r.get("synthetic") is not True])
+            sys.stdout.write(json.dumps({"avoidable_waits": rows}, indent=1) + "\n" if "--json" in a else records_kpi.render_wait_report(rows)); return 0
+        R = records_kpi.compute(recs, bad, "--include-synthetic" in a)
+        sys.stdout.write(json.dumps(R, indent=1) + "\n" if "--json" in a else records_kpi.render(R)); return 0
+    if "--wait-report" in a:
+        print("kit-kpi: --wait-report needs --records DIR", file=sys.stderr); return 2
+    state = a[a.index("--state") + 1] if "--state" in a else os.environ.get("KIT_STATE_DIR")
+    if not state:
+        print(__doc__, file=sys.stderr); return 2
+    if "--outcome" in a:
+        sys.stdout.write(kpi.render_outcome(kpi.outcome(state))); return 0
+    src = load_plugin(a[a.index("--sources") + 1]) if "--sources" in a else None
+    out = a[a.index("--out") + 1] if "--out" in a else "-"
+    text = kpi.render(kpi.collect(state, src))
+    if out == "-":
+        sys.stdout.write(text)
+    else:
+        safety.write_text_atomic(out, text)
+    return 0
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-kpi")
+sys.exit(main(sys.argv[1:]))

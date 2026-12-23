@@ -1,0 +1,92 @@
+{
+ "schema_version": 1,
+ "source": "claude-code",
+ "events": [
+  {
+   "i": 0,
+   "kind": "turn",
+   "t": 1767225602.0,
+   "model": "model-h",
+   "usage": {
+    "input": 2,
+    "cache_creation": 1000,
+    "cache_read": 500,
+    "output": 30
+   }
+  },
+  {
+   "i": 1,
+   "kind": "tool_call",
+   "t": 1767225603.0,
+   "tool": "Bash",
+   "args_sha8": "e7a5a7dc",
+   "args_size": 21,
+   "retry": false
+  },
+  {
+   "i": 2,
+   "kind": "tool_call",
+   "t": 1767225603.0,
+   "tool": "Write",
+   "args_sha8": "7c3979aa",
+   "args_size": 34,
+   "retry": false
+  },
+  {
+   "i": 3,
+   "kind": "tool_result",
+   "t": 1767225604.0,
+   "tool": "Bash",
+   "ok": true,
+   "result_size": 1,
+   "duration_s": 1.0
+  },
+  {
+   "i": 4,
+   "kind": "tool_result",
+   "t": 1767225604.0,
+   "tool": "Write",
+   "ok": true,
+   "result_size": 2,
+   "duration_s": 1.0
+  },
+  {
+   "i": 5,
+   "kind": "turn",
+   "t": 1767225605.0,
+   "model": "model-h",
+   "usage": {
+    "input": 2,
+    "cache_creation": 40,
+    "cache_read": 1500,
+    "output": 4
+   }
+  }
+ ],
+ "summary": {
+  "n_turns": 2,
+  "n_tool_calls": 2,
+  "n_errors": 0,
+  "n_retries": 0,
+  "error_rate": 0.0,
+  "tool_histogram": {
+   "Bash": 1,
+   "Write": 1
+  },
+  "tokens": {
+   "input": 4,
+   "cache_creation": 1040,
+   "cache_read": 2000,
+   "output": 34
+  },
+  "models": [
+   "model-h"
+  ],
+  "loops": {
+   "count": 0,
+   "max_run": 0
+  },
+  "longest_stall_s": 1.0,
+  "wall_s": 4.0
+ }
+}

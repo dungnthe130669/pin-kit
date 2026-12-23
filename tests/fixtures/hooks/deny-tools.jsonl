@@ -1,0 +1,4 @@
+{"name": "allowed read", "event": {"tool_name": "Read", "tool_input": {}, "phase": "pre", "run": "r1"}, "expect": {"decision": "allow"}}
+{"name": "denied bash", "event": {"tool_name": "Bash", "tool_input": {"command": "rm -rf /"}, "phase": "pre", "run": "r1"}, "expect": {"decision": "deny"}}
+{"name": "ask on write", "event": {"tool_name": "Write", "tool_input": {}, "phase": "pre", "run": "r1"}, "expect": {"decision": "ask"}}
+{"name": "unlisted -> default deny", "event": {"tool_name": "Mystery", "tool_input": {}, "phase": "pre", "run": "r1"}, "expect": {"decision": "deny"}}

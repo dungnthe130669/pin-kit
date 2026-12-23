@@ -1,0 +1,19 @@
+{
+ "id": "json-field",
+ "brief": "Create data.json in the current directory: a JSON object with field name set to the string alpha and field count set to the integer 7.",
+ "fixtures": {},
+ "checks": [
+  {
+   "type": "json_field",
+   "path": "data.json",
+   "field": "name",
+   "value": "alpha"
+  },
+  {
+   "type": "json_field",
+   "path": "data.json",
+   "field": "count",
+   "value": 7
+  }
+ ]
+}

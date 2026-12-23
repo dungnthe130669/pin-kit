@@ -1,0 +1,5 @@
+{"event":"launched","properties":{"python_version":"3.x"},"user_id":"synthetic","time":1767225600}
+{"event":"message_send_starting","properties":{},"user_id":"synthetic","time":1767225601}
+{"event":"message_send","properties":{"main_model":"model-aider-a","edit_format":"diff","prompt_tokens":1200,"completion_tokens":300,"total_tokens":1500,"cost":0.01,"total_cost":0.01},"user_id":"synthetic","time":1767225610}
+{"event":"message_send","properties":{"main_model":"somevendor/REDACTED","edit_format":"diff","prompt_tokens":800,"completion_tokens":100,"total_tokens":900,"cost":0.0,"total_cost":0.01},"user_id":"synthetic","time":1767225620}
+{"event":"exit","properties":{"reason":"Completed --message"},"user_id":"synthetic","time":1767225630}

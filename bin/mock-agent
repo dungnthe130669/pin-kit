@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""mock-agent --scenario FILE [--profile P] [--case ID] [--workdir DIR] [--brief TEXT] [--tier T] [--session-id S]
+                [--transcript-dir DIR] [--state-file FILE] [--name N] [--model M] [--resume] [--report-path FILE]
+--profile emulates a tool's transcript shape: claude-code (default) | codex | gemini-cli | aider | opencode | generic
+(generic follows deployments/example/generic-mapping.json). Non-claude profiles also log one tool call + result per turn.
+A FAKE agent CLI: no model, no network. It obeys a scenario file, so adapters, the record writer and kit-eval run
+end to end offline. Everything it produces is synthetic.
+Scenario JSON: {"name", "model" | "models": {tier: model}, "tokens": {input,cache_creation,cache_read,output},
+  "mode": "ok"|"blocked"|"crash"|"timeout", "exit": int, "default": [actions], "cases": {case_id: [actions]}}
+Actions: {"write": path, "content": s} | {"append": path, "content": s} | {"print": s} | {"sleep": seconds}
+  | {"print_env": VAR}.
+Scenario "report": {"status", "left", "tests", ...} | "invalid" -> writes a machine-readable report (name = --name) to
+--report-path (or $KIT_REPORT_PATH). "force_model" ignores --model. --model M overrides the scenario model (so one
+scenario serves every vendor's model id). --resume = a follow-up round of the same session: transcript lines are appended.
+Modes: blocked prints a BLOCKED marker and exits 3; crash exits 137 after a partial transcript; timeout sleeps 1h
+(the caller's timeout kills it). Emits <transcript-dir>/<session-id>.jsonl (+ state file {"session_id": ...})."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import json, os, sys, time
+
+
+def arg(a, f, d=None):
+    return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+
+
+T0 = 1767225600  # 2026-01-01T00:00:00Z, deterministic
+
+
+def iso(i):
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(T0 + i))
+
+
+def emit(profile, tdir, sid, model, nt, claude_tok, n, resume=False):
+    inp_total = nt["input"] + nt["cache_read"] + nt["cache_creation"]
+    lines, path = [], None
+    if profile == "claude-code":
+        path = os.path.join(tdir, sid + ".jsonl")
+        for i in range(n):
+            lines += [{"type": "assistant", "timestamp": iso(3 * i), "message": {
+                          "id": "msg_%d" % i, "model": model, "usage": claude_tok,
+                          "content": [{"type": "tool_use", "id": "tu%d" % i, "name": "Bash", "input": {"command": "ls", "n": i}}]}},
+                      {"type": "user", "timestamp": iso(3 * i + 1), "message": {
+                          "content": [{"type": "tool_result", "tool_use_id": "tu%d" % i, "content": "ok"}]}}]
+    elif profile == "codex":
+        d = os.path.join(tdir, "2026", "01", "01")
+        path = os.path.join(d, "rollout-2026-01-01T00-00-00-%s.jsonl" % sid)
+        lines = [{"timestamp": iso(0), "type": "session_meta", "payload": {"id": sid, "model_provider": "openai"}},
+                 {"timestamp": iso(0), "type": "turn_context", "payload": {"model": model}}]
+        tot = 0
+        for i in range(n):
+            last = {"input_tokens": inp_total, "cached_input_tokens": nt["cache_read"],
+                    "cache_write_input_tokens": nt["cache_creation"], "output_tokens": nt["output"],
+                    "reasoning_output_tokens": 0, "total_tokens": inp_total + nt["output"]}
+            tot += last["total_tokens"]
+            lines += [{"timestamp": iso(1 + 3 * i), "type": "response_item", "payload": {
+                          "type": "function_call", "name": "shell", "arguments": json.dumps({"cmd": "ls", "n": i}), "call_id": "c%d" % i}},
+                      {"timestamp": iso(2 + 3 * i), "type": "response_item", "payload": {
+                          "type": "function_call_output", "call_id": "c%d" % i, "output": "ok"}},
+                      {"timestamp": iso(3 + 3 * i), "type": "event_msg", "payload": {"type": "token_count", "info": {
+                          "total_token_usage": dict(last, total_tokens=tot), "last_token_usage": last}}}]
+    elif profile == "gemini-cli":
+        d = os.path.join(tdir, "0123abcd", "chats")
+        os.makedirs(d, exist_ok=True)
+        fn = "session-2026-01-01T00-00-%s.jsonl" % sid[:8]   # trunc-ok: test double file name from its own session id
+        k = 1
+        while os.path.exists(os.path.join(d, fn)) and not resume:
+            fn = "session-2026-01-01T00-00-%d-%s.jsonl" % (k, sid[:8]); k += 1   # trunc-ok: test double file name
+        path = os.path.join(d, fn)
+        lines = [{"sessionId": sid, "projectHash": "0123abcd", "startTime": iso(0), "lastUpdated": iso(0)},
+                 {"id": "m0", "timestamp": iso(0), "type": "user", "content": "task"}]
+        for i in range(n):
+            lines.append({"id": "g%d" % i, "timestamp": iso(1 + 2 * i), "type": "gemini", "content": "", "model": model,
+                          "tokens": {"input": inp_total, "output": nt["output"], "cached": nt["cache_read"], "thoughts": 0,
+                                     "tool": 0, "total": inp_total + nt["output"]},
+                          "toolCalls": [{"id": "t%d" % i, "name": "run_shell_command", "args": {"command": "ls", "n": i},
+                                         "result": "ok", "status": "success", "timestamp": iso(2 + 2 * i)}]})
+    elif profile == "aider":
+        path = os.path.join(tdir, sid + ".analytics.jsonl")
+        lines = [{"event": "message_send", "properties": {"main_model": model, "edit_format": "diff",
+                  "prompt_tokens": inp_total, "completion_tokens": nt["output"], "total_tokens": inp_total + nt["output"],
+                  "cost": 0.0, "total_cost": 0.0}, "user_id": "mock", "time": T0 + i} for i in range(n)]
+    elif profile == "opencode":
+        # `opencode export` document shape (packages/schema/src/session-transfer.ts); UNVERIFIED: encoded form of times (ms).
+        path = os.path.join(tdir, sid + ".json")
+        msgs = [{"type": "user", "id": "msg_u", "time": {"created": (T0 - 1) * 1000}}]
+        for i in range(n):
+            msgs.append({"type": "assistant", "id": "msg_a%d" % i, "agent": "build", "model": {"id": model, "providerID": "mockprov"},
+                         "content": [{"type": "text", "text": "x"},
+                                     {"type": "tool", "id": "tc%d" % i, "name": "bash", "state": {"status": "completed", "input": {"command": "ls", "n": i}, "content": [{"type": "text", "text": "ok"}]},
+                                      "time": {"created": (T0 + 3 * i + 1) * 1000, "completed": (T0 + 3 * i + 2) * 1000}}],
+                         "finish": "stop", "cost": 0,
+                         "tokens": {"input": nt["input"], "output": nt["output"], "reasoning": 0,
+                                    "cache": {"read": nt["cache_read"], "write": nt["cache_creation"]}},
+                         "time": {"created": (T0 + 3 * i) * 1000, "completed": (T0 + 3 * i + 3) * 1000}})
+        os.makedirs(tdir, exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"info": {"id": sid, "title": "mock"}, "messages": msgs}, f)
+        return
+    elif profile == "generic":
+        path = os.path.join(tdir, sid + ".jsonl")
+        for i in range(n):
+            lines += [{"ts": iso(3 * i), "model": model, "usage": {"in": nt["input"], "cached": nt["cache_read"],
+                                                                 "cw": nt["cache_creation"], "out": nt["output"]}},
+                      {"ts": iso(3 * i + 1), "tool": {"name": "sh", "args": {"c": "ls", "n": i}, "id": "t%d" % i}},
+                      {"ts": iso(3 * i + 2), "tool_result": {"id": "t%d" % i, "ok": True}}]
+    else:
+        raise SystemExit("mock-agent: unknown profile %s" % profile)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a" if resume else "w") as f:
+        for l in lines:
+            f.write(json.dumps(l) + "\n")
+
+
+def main(a):
+    sp = arg(a, "--scenario")
+    if not sp:
+        print(__doc__, file=sys.stderr); return 2
+    sc = json.load(open(sp))
+    wd = arg(a, "--workdir", ".")
+    tier = arg(a, "--tier") or os.environ.get("KIT_TIER", "sonnet")
+    import uuid, re as _re
+    prof0 = {"generic-jsonl": "generic"}.get(arg(a, "--profile", "claude-code"), arg(a, "--profile", "claude-code"))
+    given = arg(a, "--session-id")
+    if given and prof0 == "claude-code" and not _re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", given):
+        # exactly what the real CLI does (observed): reject before doing anything
+        print("Error: Invalid session ID. Must be a valid UUID.", file=sys.stderr)
+        return 1
+    # no id given (tool_assigned style, e.g. codex): the tool picks its own UUID
+    sid = given or (str(uuid.uuid4()) if prof0 == "codex" else "mock-%d" % os.getpid())
+    model = (sc.get("models") or {}).get(tier) or sc.get("model", "model-s")
+    if arg(a, "--model") and not sc.get("force_model"):
+        model = arg(a, "--model")
+    if sc.get("force_model"):
+        model = sc["force_model"]
+    resume = "--resume" in a
+    tok = {"input_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 20}
+    names = {"input": "input_tokens", "cache_creation": "cache_creation_input_tokens",
+             "cache_read": "cache_read_input_tokens", "output": "output_tokens"}
+    for k, v in (sc.get("tokens") or {}).items():
+        tok[names[k]] = v
+    tdir = arg(a, "--transcript-dir")
+    mode = sc.get("mode", "ok")
+
+    profile = {"generic-jsonl": "generic"}.get(arg(a, "--profile", "claude-code"), arg(a, "--profile", "claude-code"))
+    neutral_tok = {"input": 100, "cache_creation": 0, "cache_read": 0, "output": 20}
+    neutral_tok.update(sc.get("tokens") or {})
+
+    def transcript(n=1):
+        if tdir:
+            emit(profile, tdir, sid, model, neutral_tok, tok, n, resume)
+    sf = arg(a, "--state-file")
+    if sf:
+        os.makedirs(os.path.dirname(sf) or ".", exist_ok=True)
+        json.dump({"session_id": sid, "tier": tier, "name": arg(a, "--name"), "resume": resume, "model": model}, open(sf, "w"))
+    if mode == "crash":
+        transcript(1); print("mock-agent: simulated crash", file=sys.stderr); return 137
+    if mode == "timeout":
+        time.sleep(3600)
+    if mode == "blocked":
+        transcript(1); print("BLOCKED: synthetic block"); return 3
+    cid = arg(a, "--case")
+    for act in (sc.get("cases") or {}).get(cid, sc.get("default", [])):
+        if "write" in act or "append" in act:
+            p = os.path.join(wd, act.get("write") or act["append"])
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w" if "write" in act else "a") as f:
+                f.write(act.get("content", ""))
+        elif "print" in act:
+            print(act["print"])
+        elif "sleep" in act:
+            time.sleep(act["sleep"])
+        elif "print_env" in act:
+            print("%s=%s" % (act["print_env"], os.environ.get(act["print_env"], "")))
+    rep = sc.get("report")
+    rp = arg(a, "--report-path") or os.environ.get("KIT_REPORT_PATH")
+    if rep and rp:
+        os.makedirs(os.path.dirname(rp) or ".", exist_ok=True)
+        if rep == "invalid":
+            body = {"schema_version": 2, "name": arg(a, "--name") or "x", "status": "done"}
+        else:
+            body = dict({"schema_version": 2, "name": arg(a, "--name") or "x", "status": "done", "commits": [], "pr": None,
+                         "tests": {"pass": 1, "fail": 0}, "left": [], "needs_human": []}, **rep)
+        json.dump(body, open(rp, "w"))
+    transcript(2)
+    return int(sc.get("exit", 0))
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("mock-agent")
+sys.exit(main(sys.argv[1:]))

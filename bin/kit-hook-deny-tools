@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""kit-hook-deny-tools --config LISTS.json [--exit-style neutral|exit2-blocks]  (claude-code = deprecated alias)   (reference hook, hook_contract v1)
+LISTS.json: {"deny": [glob...], "ask": [glob...], "allow": [glob...], "default": "allow"|"deny"} matched on tool_name
+(fnmatch, case-sensitive). Precedence deny > ask > allow; unmatched -> default (deny when an allow list exists, else allow).
+A missing/unreadable config denies (fail closed). stdin: event JSON; stdout: decision JSON. See docs/HOOKS.md."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+import adapters  # noqa: F401  (registers deprecated exit-style aliases)
+from core import hook_contract as hc
+
+
+def arg(a, f, d):
+    return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+
+
+def main(a):
+    style = hc.normalize_style(arg(a, "--exit-style", os.environ.get("KIT_HOOK_EXIT_STYLE", "neutral")))
+    path = arg(a, "--config", os.environ.get("KIT_HOOK_CONFIG"))
+    if style not in hc.EXIT_STYLES:
+        print(__doc__, file=sys.stderr); return 2
+    fm = arg(a, "--fail-mode", os.environ.get("KIT_HOOK_FAIL_MODE", "closed"))
+    def decide(ev):
+        # config is loaded INSIDE the bounded runner (any failure, MemoryError included, becomes a fail-mode decision)
+        try:
+            with open(path) as fh:
+                conf = json.load(fh)
+        except (OSError, ValueError, TypeError, RecursionError):
+            return hc.make_decision("deny", "hook config missing or unreadable (fail closed)")
+        return hc.decide_deny_tools(ev, conf)
+    return hc.reference_hook_main(decide, sys.stdin, sys.stdout, sys.stderr, style, fm)
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-hook-deny-tools")
+sys.exit(hc.guarded_main(main, sys.argv[1:]))

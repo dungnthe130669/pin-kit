@@ -1,0 +1,80 @@
+# Decision log (B3)
+
+Owner requirement: every decision is logged with the options proposed, the option chosen, the reason, the evidence ids, the
+rejected alternatives and the outcome, and every outcome can be traced back to the decisions behind it.
+
+## Record (`schemas/autonomy/decision-log.schema.json`, checked by `core/decision_log.record_errors`)
+
+| Field | Rule |
+|-------|------|
+| `decision_id` | `dec-<16 hex>`, derived by the writer from the chain position (never model-supplied) |
+| `goal_id`, `step_id` | the goal (also the file name, `^[a-z0-9][a-z0-9-]{0,63}$`) and the plan step |
+| `kind` | `plan | role | tier | default | gate | verify` |
+| `options` | >= 1 `{option_id, summary, reversible, est_cost (number|null), evidence_ids}`; option ids unique |
+| `chosen` | one of the option ids. **Rejected alternatives** = `options` minus `chosen` |
+| `reason` | non-blank, <= 500 chars |
+| `evidence_ids` | ids the decision relies on (resolved against the evidence store from B4 on) |
+| `decided_by` | `rule | model | human`; `model_tier` is set exactly when `decided_by == model` |
+| `gate_decision_id` | set exactly for `kind: gate`: the `escalation_id` of the gate record |
+| `gate_record_sha256` | set exactly for `kind: gate`: sha256 of the escalation line, so the sidecar is authenticated by the chain |
+| `created_at` | UTC `YYYY-MM-DDTHH:MM:SSZ` |
+| `prev_sha256` | sha256 of the previous line's exact bytes; null on the first line |
+
+**Outcome** is not a mutable field (the log is append-only): the outcome of a step is the `kind: verify` record of that step
+(`chosen: pass|fail`). Trace = walk back from that record through earlier records of the same `step_id`.
+
+## Storage
+
+`<dir>/<goal_id>.jsonl`, one canonical JSON object per line (sorted keys, no spaces, ASCII), appended under an exclusive lock with
+fsync. Gate records are appended together with their escalation record in `<dir>/<goal_id>.escalations.jsonl` under the same lock.
+`core/decision_log.append(dir, goal_id, build, anchor)` derives ids inside the lock, first verifies the **whole** existing history
+(chain, sidecars, checkpoint; any error -> refuse, the gate returns `gate_error`) and refuses (writes nothing) an invalid record.
+
+**External checkpoint** (B0B-DECISIONS.md D6): `anchor` stores `{goal_id, sequence_count, head_hash, pending}` outside the log
+directory (`FileAnchor(dir)`: `<dir>/<goal_id>.checkpoint.json`, atomic writes; `append` refuses an anchor in the log directory).
+Interval: every append. Write-ahead: `prepare` stores the pending decision + escalation lines, then the log lines are written, then
+`commit`. Recovery on the next append: nothing written -> roll back; decision line written -> write a missing escalation line and
+commit (the recovered decision was never returned to its caller, which got `gate_error`; the log records decisions, not executions).
+Monotonic: `prepare` refuses unless the stored (count, head) is the expected one, `commit` moves by exactly one record.
+
+## Verification (`core/decision_log.verify`)
+
+Parse + schema + cross-field per line; goal id matches the file; `prev_sha256` chain intact (an edit, deletion or reordering of any
+line but the last breaks it); unique decision ids; every escalation record has a gate decision linking to it and vice versa, so a
+silently skipped gate decision is detected (it counts as **unlogged** in KPI.md); each escalation line hashes to its decision's
+`gate_record_sha256`, passes the escalation schema, has the log's goal, a unique id, the decision's `created_at`, and an outcome equal
+to the decision's `chosen`; the log's record count and head hash equal the checkpoint's. So a forged sidecar, a truncated tail, a
+joint deletion of a decision and its escalation, a deleted history, a rollback to an older copy and a rewritten re-chained history
+are all detected **given the checkpoint**. `verify` without an anchor always returns an `UNANCHORED` error.
+
+Limits: the checkpoint is only as trustworthy as its store. On one uid (the gate runs in the agent's hook process) the store is
+protected by the gate (a protected resource: writes are `permission_edit`, raw shell is `unbounded`), not by the OS; a separate-owner
+helper behind the same `read/prepare/commit` interface is the stronger option (designed, UNVERIFIED, not built).
+
+## The gate writes it
+
+`core/autonomy_gate.gate()` writes one escalation record (with the persisted action descriptor `action`) and one `kind: gate,
+decided_by: rule` decision record per call, with options
+`allow | deny | park` and `chosen` = the outcome. If the write fails the call is parked (`gate_error`): an unlogged decision never lets
+an action run.
+
+## `kit-trace decision <id>` (design + query spec; CLI wiring deferred)
+
+Backend: `core/decision_log.query(dir, decision_id)`; the CLI only formats it. Wiring is deferred because `bin/kit-trace` and
+`core/argv.SPECS` are owned by a concurrent change; it lands with B8.
+
+```
+kit-trace decision <decision_id> --dir DIR [--json]
+```
+
+- Exit 0: found and the goal's chain verifies. Exit 1: found but `chain_errors` is non-empty (output still printed, marked
+  UNVERIFIED). Exit 2: usage error or id not found.
+- Output (JSON with `--json`):
+  `{goal_id, decision, chain_errors: [...], step_trail: [records of the same step_id up to and including this one, log order],
+  escalations: [escalation records the trail's gate decisions link to]}`
+- Text form, one line per trail record: `created_at kind decided_by chosen <- [rejected option ids] reason (evidence ids)`;
+  then the linked escalations as `escalation_id condition reason_code status item_state`.
+- No free text beyond what the records hold; ids and codes only in error messages (P5).
+
+Later queries (same backend, not built): `--goal G` (whole goal), `--outcome` (start from the goal's last `verify` record),
+`--evidence ev-...` (every decision citing an id).

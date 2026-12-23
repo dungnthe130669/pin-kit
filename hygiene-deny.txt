@@ -1,0 +1,14 @@
+# Generic rules only: one case-insensitive regex per line (blank/# ignored). Applied to ALL tracked files and paths.
+# Terms are written with a character class so this file does not match itself in a plain grep.
+# Deployment-specific names (people, hosts, internal projects, cloud projects) do NOT belong here: put them in a
+# private extra list outside the repo ($PINKIT_HYGIENE_DENY or ~/.config/pin-kit/hygiene-deny.local.txt, same format,
+# `allow <path> <regex>` lines supported). scripts/hygiene.py merges it when present.
+# home-directory paths (leak a local user name)
+/[h]ome/
+(?-i:/[U]sers/)
+# per-user state/config dirs
+\.[l]ocal/
+\.[c]laude/
+# agent attribution / session artifacts
+[c]o-authored
+[c]laude-session

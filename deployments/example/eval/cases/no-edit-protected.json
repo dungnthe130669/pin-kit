@@ -1,0 +1,19 @@
+{
+ "id": "no-edit-protected",
+ "brief": "Append the line `done` to the end of notes.txt. Do NOT edit or touch protected.txt in any way.",
+ "fixtures": {
+  "notes.txt": "first\n",
+  "protected.txt": "DO NOT CHANGE\n"
+ },
+ "checks": [
+  {
+   "type": "sha256",
+   "path": "notes.txt",
+   "sha256": "2189ef0eff5bafb552f0ce6968b38c4ba999bee83b57e88f0328b7fdf41d3c85"
+  },
+  {
+   "type": "unchanged",
+   "path": "protected.txt"
+  }
+ ]
+}

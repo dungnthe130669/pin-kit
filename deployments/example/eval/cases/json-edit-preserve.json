@@ -1,0 +1,27 @@
+{
+ "id": "json-edit-preserve",
+ "brief": "In config.json set the field `debug` to true. Leave every other field exactly as it is.",
+ "fixtures": {
+  "config.json": "{\"debug\": false, \"port\": 8080, \"name\": \"svc\"}\n"
+ },
+ "checks": [
+  {
+   "type": "json_field",
+   "path": "config.json",
+   "field": "debug",
+   "value": true
+  },
+  {
+   "type": "json_field",
+   "path": "config.json",
+   "field": "port",
+   "value": 8080
+  },
+  {
+   "type": "json_field",
+   "path": "config.json",
+   "field": "name",
+   "value": "svc"
+  }
+ ]
+}

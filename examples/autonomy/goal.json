@@ -1,0 +1,13 @@
+{
+  "goal_id": "g-001",
+  "text": "Document the retry behaviour of the export service",
+  "grounding_manifest": {
+    "required": [
+      {"kind": "source_code", "satisfied_by": ["ev-config-1"]},
+      {"kind": "design_doc", "satisfied_by": []}
+    ]
+  },
+  "available_evidence": [
+    {"evidence_id": "ev-config-1", "kind": "source_code", "provenance": "repo:export/config.py", "retrieved_at": "2026-01-01T00:00:00Z"}
+  ]
+}

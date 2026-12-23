@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "evidence item as resolved from the store (core/evidence_store.py, docs/autonomy/B4-DECISIONS.md). Every field is written by the harness: the id is the content hash prefix, each observation is provenance captured by the tool layer. Cross-field rules (repo needs a commit sha, url is external with a 2xx status, derived_from_run exactly on run_record) live in evidence_store.provenance_errors.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["evidence_id", "kind", "content_sha256", "size", "observations"],
+  "properties": {
+    "evidence_id": {"type": "string", "pattern": "^ev-[0-9a-f]{16}(?!\\n)$"},
+    "kind": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}(?!\\n)$"},
+    "content_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}(?!\\n)$"},
+    "size": {"type": "integer", "minimum": 1},
+    "observations": {"type": "array", "minItems": 1, "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_type", "locator", "revision", "http_status", "retrieved_at", "trust", "derived_from_run", "derived_from"],
+      "properties": {
+        "source_type": {"type": "string", "enum": ["repo", "file", "url", "dataset", "run_record"]},
+        "locator": {"type": "string", "pattern": "[^ \\t\\n\\r\\f\\v]", "maxLength": 4096},
+        "revision": {"type": ["string", "null"], "maxLength": 200},
+        "http_status": {"type": ["integer", "null"], "minimum": 100},
+        "retrieved_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z(?!\\n)$"},
+        "trust": {"type": "string", "enum": ["internal", "external"]},
+        "derived_from_run": {"type": ["string", "null"], "pattern": "^[a-z0-9][a-z0-9-]{0,63}(?!\\n)$"},
+        "derived_from": {"type": "array", "items": {"type": "string", "pattern": "^ev-[0-9a-f]{16}(?!\\n)$"}}
+      }
+    }}
+  }
+}

@@ -1,0 +1,11 @@
+# Template. Daily.
+[Unit]
+Description=pin-kit gc, daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

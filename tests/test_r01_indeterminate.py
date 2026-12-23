@@ -1,0 +1,307 @@
+"""R01 hardening (docs/R01-INDETERMINATE.md): a live process whose /proc/<pid>/environ is empty (execve in flight) or unreadable
+(own uid, e.g. a setuid descendant) is INDETERMINATE, never "gone". settled(), recover(), cancel(), kill_token() and GC must not rule
+it out; the hold is bounded by the run's own timeout. The mid-exec view is injected deterministically through rl._read_environ
+(persisting beyond the bounded re-reads); real `sleep` processes carry the token. No sleep is part of any fix."""
+import os, subprocess, sys, tempfile, time, unittest
+from contextlib import contextmanager
+from unittest import mock
+KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, KIT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _cfgcompat  # noqa: F401,E402
+import adapters  # noqa: F401,E402
+from core import retention, run_lifecycle as rl, safety  # noqa: E402
+
+EST = {"provider": None, "usd_low": None, "usd_high": None, "priced": False, "assumption": None}
+DEAD_SUP = {"pid": 2 ** 22 + 5, "ticks": 1}
+
+
+def tmp():
+    return tempfile.mkdtemp(prefix="r01ind-")
+
+
+def spawn(token):
+    """Like the supervisor's launch: the token in the environment and a NEW session (the agent is a session leader)."""
+    return subprocess.Popen(["sleep", "60"], env=dict(os.environ, KIT_LAUNCH_TOKEN=token), start_new_session=True)
+
+
+@contextmanager
+def environ_view(pid, empty_reads=None, raise_exc=None):
+    """Inject the kernel's view of /proc/<pid>/environ for ONE pid: `empty_reads` = number of reads that return b'' (None = until the
+    test sets view["exec_done"] = True), `raise_exc` = exception raised on every read. Every other pid reads the real file."""
+    real, n = rl._read_environ, {"reads": 0, "exec_done": False}
+
+    def view(p):
+        if int(p) == pid:
+            n["reads"] += 1
+            if raise_exc is not None:
+                raise raise_exc
+            if (n["reads"] <= empty_reads) if empty_reads is not None else not n["exec_done"]:
+                return b""
+        return real(p)
+    with mock.patch.object(rl, "_read_environ", view):
+        yield n
+
+
+def bound_passed(epoch_offset=10):
+    return time.time() - rl.DEFAULT_TIMEOUT_S - rl.settle_timeout_default() - epoch_offset
+
+
+def orphan(root, name, token, epoch=None, timeout_s=None):
+    """A run whose supervisor died in the R01 window: launch token recorded, agent identity never persisted."""
+    p = rl.Paths(root, name)
+    os.makedirs(p.dir)
+    st = rl._new_state(name, "claude-code", "sonnet", "m", "p", "/tmp", "workspace-write", timeout_s, [], None, 0, EST, {}, p.default_logs())
+    t = time.time() - 3600
+    st.update(state="running", created_epoch=t, supervisor=DEAD_SUP, agent=None,
+              launch={"token": token, "epoch": time.time() - 1 if epoch is None else epoch})
+    rl.save_state(p, st)
+    safety.write_text_atomic(p.brief, "b")
+    return p
+
+
+def terminal(token, epoch=None):
+    return {"state": "succeeded", "timeout_s": None, "launch": {"token": token, "epoch": time.time() - 1 if epoch is None else epoch}}
+
+
+def pids(entries):
+    return [e["pid"] for e in entries]
+
+
+class Classify(unittest.TestCase):
+    def setUp(self):
+        self.t = os.urandom(16).hex()
+        self.since = time.time()                                      # the launch epoch: the token is minted, then the agent spawned
+        self.pr = spawn(self.t)
+
+    def tearDown(self):
+        self.pr.kill()
+        self.pr.wait()
+
+    def test_persistent_empty_environ_is_indeterminate_not_absent(self):
+        with environ_view(self.pr.pid):
+            sc = rl.scan_token(self.t, self.since)
+        self.assertEqual(sc.found, [])
+        e = [e for e in sc.indeterminate if e["pid"] == self.pr.pid]
+        self.assertEqual([(x["why"], x["ticks"]) for x in e], [("empty", rl.proc_ticks(self.pr.pid))])
+
+    def test_permission_denied_own_uid_is_indeterminate(self):
+        with environ_view(self.pr.pid, raise_exc=PermissionError(13, "denied")), mock.patch.object(rl, "_real_uid", return_value=os.getuid()):
+            sc = rl.scan_token(self.t, self.since)
+        self.assertEqual([e["why"] for e in sc.indeterminate if e["pid"] == self.pr.pid], ["unreadable"])
+
+    def test_permission_denied_foreign_uid_is_absent(self):
+        real_uid = rl._real_uid
+        with environ_view(self.pr.pid, raise_exc=PermissionError(13, "denied")), \
+                mock.patch.object(rl, "_real_uid", side_effect=lambda p: os.getuid() + 1 if int(p) == self.pr.pid else real_uid(p)):
+            sc = rl.scan_token(self.t, self.since)
+        self.assertNotIn(self.pr.pid, pids(sc.indeterminate))
+        self.assertNotIn(self.pr.pid, sc.found)
+
+    def test_empty_environ_of_a_foreign_uid_is_absent(self):
+        real_uid = rl._real_uid
+        with environ_view(self.pr.pid), \
+                mock.patch.object(rl, "_real_uid", side_effect=lambda p: os.getuid() + 1 if int(p) == self.pr.pid else real_uid(p)):
+            self.assertNotIn(self.pr.pid, pids(rl.scan_token(self.t, self.since).indeterminate))
+
+    def test_process_older_than_the_launch_cannot_be_the_agent(self):
+        with environ_view(self.pr.pid):
+            self.assertIn(self.pr.pid, pids(rl.scan_token(self.t, self.since).indeterminate))
+            sc = rl.scan_token(self.t, since=time.time() + 60)        # launched (token minted) after this process started
+        self.assertNotIn(self.pr.pid, pids(sc.indeterminate))
+
+    def test_process_in_a_session_older_than_the_launch_cannot_be_the_agent(self):
+        """A session leader started before the launch; its later child (token, empty environ) started after it. The agent always gets
+        a NEW session, so that child cannot be the agent or its descendant. Slack 0 + since = the child's own start isolates the rule."""
+        leader = subprocess.Popen(["sh", "-c", "sleep 0.2; sleep 60 & wait"], env=dict(os.environ, KIT_LAUNCH_TOKEN=self.t),
+                                  start_new_session=True)
+        try:
+            child, end = None, time.time() + 5
+            while child is None and time.time() < end:                # test setup only: find the shell's `sleep 60` child
+                for e in os.listdir("/proc"):
+                    try:
+                        with open("/proc/%s/stat" % e) as f:
+                            ppid = f.read().rsplit(")", 1)[1].split()[1]
+                        with open("/proc/%s/cmdline" % e, "rb") as f:
+                            cmd = f.read()
+                        if e.isdigit() and ppid == str(leader.pid) and cmd == b"sleep\x0060\x00":
+                            child = int(e)
+                    except (OSError, IndexError):
+                        continue
+                time.sleep(0.02)
+            self.assertIsNotNone(child)
+            tck = os.sysconf("SC_CLK_TCK")
+            since = rl._boot_epoch() + rl.proc_ticks(child) / tck
+            self.assertLess(rl._boot_epoch() + rl.proc_ticks(leader.pid) / tck, since)
+            with environ_view(child), mock.patch.object(rl, "START_SLACK_S", 0.0):
+                self.assertNotIn(child, pids(rl.scan_token(self.t, since).indeterminate))
+                self.assertIn(child, pids(rl.scan_token(self.t).indeterminate), "without a launch epoch nothing is excluded")
+        finally:
+            os.killpg(leader.pid, 9)
+            leader.wait()
+
+    def test_zombie_with_empty_environ_is_absent(self):
+        z = subprocess.Popen(["true"], env=dict(os.environ, KIT_LAUNCH_TOKEN=self.t), start_new_session=True)
+        end = time.time() + 5
+        while time.time() < end and rl.is_alive(rl.ident(z.pid)):
+            time.sleep(0.01)                                          # test setup only: wait until `true` is a zombie (not reaped)
+        try:
+            with environ_view(z.pid):
+                sc = rl.scan_token(self.t, self.since)
+            self.assertNotIn(z.pid, pids(sc.indeterminate))
+        finally:
+            z.wait()
+
+    def test_token_pids_is_the_found_view(self):
+        end = time.time() + 5
+        while time.time() < end and not rl.token_pids(self.t):
+            time.sleep(0.01)                                          # test setup only: Popen returned, exec of sleep may still run
+        self.assertEqual(rl.token_pids(self.t), [self.pr.pid])
+
+
+class Settled(unittest.TestCase):
+    def setUp(self):
+        self.t = os.urandom(16).hex()
+        self.pr = spawn(self.t)
+
+    def tearDown(self):
+        self.pr.kill()
+        self.pr.wait()
+
+    def test_settled_false_while_indeterminate_persists(self):
+        with environ_view(self.pr.pid):
+            self.assertFalse(rl.settled(terminal(self.t)))
+
+    def test_settled_false_while_unreadable_own_uid(self):
+        with environ_view(self.pr.pid, raise_exc=PermissionError(13, "denied")), mock.patch.object(rl, "_real_uid", return_value=os.getuid()):
+            self.assertFalse(rl.settled(terminal(self.t)))
+
+    def test_indeterminate_stops_blocking_at_the_bound(self):
+        st = terminal(self.t, epoch=bound_passed())
+        self.assertLess(rl.indeterminate_bound(st), time.time())
+        with environ_view(self.pr.pid):
+            self.assertTrue(rl.settled(st), "a forever-indeterminate process holds the run at most timeout_s + settle after launch")
+
+    def test_bound_uses_the_run_timeout(self):
+        st = terminal(self.t, epoch=1000.0)
+        st["timeout_s"] = 30
+        self.assertEqual(rl.indeterminate_bound(st), 1000.0 + 30 + rl.settle_timeout_default())
+        st["timeout_s"] = None
+        self.assertEqual(rl.indeterminate_bound(st), 1000.0 + rl.DEFAULT_TIMEOUT_S + rl.settle_timeout_default())
+
+    def test_indeterminate_that_resolves_to_found_stays_unsettled(self):
+        with environ_view(self.pr.pid) as view:
+            self.assertFalse(rl.settled(terminal(self.t)))
+            view["exec_done"] = True
+            self.assertEqual(rl.scan_token(self.t).found, [self.pr.pid])          # exec completed: the token is visible
+            self.assertFalse(rl.settled(terminal(self.t)))
+
+    def test_indeterminate_that_resolves_to_absent_settles(self):
+        st = terminal(self.t)
+        with environ_view(self.pr.pid):
+            self.assertFalse(rl.settled(st))
+            self.pr.kill()
+            self.pr.wait()
+            self.assertTrue(rl.settled(st))
+
+    def test_gc_keeps_a_run_with_an_indeterminate_candidate(self):
+        root = tmp()
+        st = dict(terminal(self.t), name="g1")
+        with environ_view(self.pr.pid):
+            self.assertIsNotNone(retention._blocked(root, "g1", st, [st]))
+
+
+class Recover(unittest.TestCase):
+    def setUp(self):
+        self.t = os.urandom(16).hex()
+        self.pr = spawn(self.t)
+        self.root = tmp()
+
+    def tearDown(self):
+        self.pr.kill()
+        self.pr.wait()
+
+    def test_recover_does_not_declare_lost_while_indeterminate(self):
+        p = orphan(self.root, "r1", self.t)
+        with environ_view(self.pr.pid):
+            rows = rl.recover(self.root, {})
+        self.assertEqual(rows[0]["action"], "skipped-indeterminate")
+        self.assertEqual(rl.read_json(p.state)["state"], "running")
+        self.assertIsNone(self.pr.poll(), "not provably ours: not signalled")
+
+    def test_recover_kills_once_it_resolves_to_found(self):
+        p = orphan(self.root, "r1", self.t)
+        with environ_view(self.pr.pid) as view:
+            self.assertEqual(rl.recover(self.root, {})[0]["action"], "skipped-indeterminate")
+            view["exec_done"] = True
+            rows = rl.recover(self.root, {})                          # next supervision tick: exec completed, token visible
+        self.assertEqual((rows[0]["action"], rows[0]["state"]), ("reconciled", "lost"))
+        self.assertIsNotNone(self.pr.wait(timeout=10))
+        self.assertEqual(rl.read_json(p.state)["state"], "lost")
+
+    def test_recover_finalizes_once_it_resolves_to_absent(self):
+        orphan(self.root, "r1", self.t)
+        with environ_view(self.pr.pid):
+            self.assertEqual(rl.recover(self.root, {})[0]["action"], "skipped-indeterminate")
+            self.pr.kill()
+            self.pr.wait()
+            rows = rl.recover(self.root, {})
+        self.assertEqual((rows[0]["action"], rows[0]["state"]), ("reconciled", "lost"))
+
+    def test_recover_bound_finalizes_and_names_the_pids_without_signalling(self):
+        p = orphan(self.root, "r1", self.t, epoch=bound_passed())
+        with environ_view(self.pr.pid):
+            rows = rl.recover(self.root, {})
+        self.assertEqual((rows[0]["action"], rows[0]["state"]), ("reconciled", "lost"))
+        self.assertIn("indeterminate", rl.read_json(p.state)["reason"])
+        self.assertIn(str(self.pr.pid), rl.read_json(p.state)["reason"])
+        self.assertIsNone(self.pr.poll(), "never proven ours: left alone, recorded in the reason")
+
+    def test_cancel_of_an_orphan_with_an_indeterminate_candidate_is_unsettled(self):
+        p = orphan(self.root, "r1", self.t)
+        with environ_view(self.pr.pid):
+            with self.assertRaises(rl.LifecycleError) as cm:
+                rl.cancel(self.root, "r1", {}, timeout=0.5)
+        self.assertEqual(cm.exception.code, rl.EXIT_UNSETTLED)
+        self.assertIn("indeterminate", str(cm.exception))
+        self.assertEqual(rl.read_json(p.state)["state"], "running")
+
+
+class KillToken(unittest.TestCase):
+    def setUp(self):
+        self.t = os.urandom(16).hex()
+        self.since = time.time()
+        self.pr = spawn(self.t)
+
+    def tearDown(self):
+        self.pr.kill()
+        self.pr.wait()
+
+    def test_persistent_indeterminate_is_reported_not_signalled(self):
+        with environ_view(self.pr.pid):
+            rest = rl.kill_token(self.t, grace=0.2, since=self.since)
+        self.assertIn(self.pr.pid, pids(rest.indeterminate))
+        self.assertIsNone(self.pr.poll())
+
+    def test_indeterminate_matching_the_recorded_identity_is_killed(self):
+        with environ_view(self.pr.pid):
+            rest = rl.kill_token(self.t, grace=2.0, since=self.since, expect=[rl.ident(self.pr.pid)])
+        self.assertIsNotNone(self.pr.wait(timeout=10))
+        self.assertNotIn(self.pr.pid, pids(rest.indeterminate))
+
+    def test_recorded_identity_with_other_ticks_is_not_killed(self):
+        other = dict(rl.ident(self.pr.pid))
+        other["ticks"] += 1                                           # same pid number, different incarnation (pid reuse)
+        with environ_view(self.pr.pid):
+            rl.kill_token(self.t, grace=0.2, since=self.since, expect=[other])
+        self.assertIsNone(self.pr.poll())
+
+    def test_indeterminate_that_resolves_to_found_during_the_wait_is_killed(self):
+        with environ_view(self.pr.pid, empty_reads=3 * (rl.EXEC_WINDOW_RETRIES + 1)):
+            rest = rl.kill_token(self.t, grace=2.0, since=self.since)
+        self.assertIsNotNone(self.pr.wait(timeout=10))
+        self.assertNotIn(self.pr.pid, rest.found + pids(rest.indeterminate))
+
+
+if __name__ == "__main__":
+    unittest.main()

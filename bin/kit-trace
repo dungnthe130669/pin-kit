@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""kit-trace LOG.jsonl [--adapter NAME] [--mapping FILE] [--out FILE] [--summary-only]   neutral trace (no text/args stored).
+  --adapter: claude-code (default) | codex | gemini-cli | aider | generic-jsonl (needs --mapping FILE)
+kit-trace --dir DIR --out OUTDIR [--adapter ...]   trace every *.jsonl in DIR into OUTDIR/<stem>.json"""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import glob, json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+import adapters
+from core import safety, secrets
+
+
+def arg(a, f, d=None):
+    return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+
+
+def main(a):
+    try:
+        ad = adapters.get(arg(a, "--adapter", "claude-code"), mapping=arg(a, "--mapping"))
+    except (KeyError, OSError, ValueError, TypeError) as ex:          # G04: unknown adapter / unreadable mapping = usage error
+        print("kit-trace: %s" % safety.safe_text(str(ex.args[0] if ex.args else ex), 300), file=sys.stderr); return 2
+    if "--dir" in a:
+        out = arg(a, "--out")
+        if not out:
+            print(__doc__, file=sys.stderr); return 2
+        os.makedirs(out, exist_ok=True)
+        n = 0
+        for f in sorted(glob.glob(os.path.join(arg(a, "--dir"), "*.jsonl"))):
+            safety.write_json_atomic(os.path.join(out, os.path.basename(f)[:-6] + ".json"), secrets.redact_deep(ad.trace(f))); n += 1
+        print("kit-trace: wrote %d traces" % n); return 0
+    if not a or a[0].startswith("--"):
+        print(__doc__, file=sys.stderr); return 2
+    t = ad.trace(a[0])
+    if t is None:
+        print("kit-trace: cannot read %s" % a[0], file=sys.stderr); return 2
+    t = secrets.redact_deep(t)                       # F11: a token-shaped model/tool name never reaches stdout or a file
+    if "--summary-only" in a:
+        t = t["summary"]
+    s = json.dumps(t, indent=1)
+    if "--out" in a:
+        safety.write_text_atomic(arg(a, "--out"), s)
+    else:
+        print(s)
+    return 0
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-trace")
+sys.exit(main(sys.argv[1:]))

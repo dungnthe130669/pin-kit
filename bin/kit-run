@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""kit-run [--state-dir D] [--config RESOLVED.json | --org F --team F --project F] <command> ...
+  start <name> --adapter A --cwd D --task-file F [--tier haiku|sonnet|opus] [--model M] [--provider P] [--sandbox LEVEL]
+        [--timeout S] [--after NAME]... [--est-tokens JSON] [--var K=V]... [--log-dir D] [--wait] [--json]
+  send <name> <followup> [--timeout S] [--wait] [--json]     follow-up round in the SAME session (adapter resume)
+  status <name> [--json] | list [--json] | wait <name> [--timeout S] | cancel <name> [--settle-timeout S]
+  recover [--restart] [--loop] [--interval S] [--max-iterations N]
+        settle runs with no terminal state + orphan briefs. --loop (implied by --interval; default 60 s, min 1) repeats until
+        SIGTERM/SIGINT, prints only when something was recovered, skips an iteration while another recover holds <state>/.recover.lock
+  gc [--older-than DAYS] [--keep-last N] [--max-bytes B] [--yes] [--dry-run] [--prune-records] [--json]
+        DRY RUN unless --yes. remove FINISHED run dirs (state, brief, logs, trace); never a running/queued run or one in use; limits default to the
+        config's retention.days / retention.max_bytes and a flag can only tighten them (docs/LIFECYCLE.md "Retention")
+State dir: --state-dir, else $KIT_RUN_STATE, else ~/.pin-kit/run. Config: --config or layers (or $KIT_CONFIG).
+Exit: 0 ok/succeeded | 1 run ended unsuccessfully | 2 usage | 3 policy denied | 4 nested dispatch refused
+      5 dependency unmet | 6 unknown run / name conflict / wrong state | 7 wait timed out (run still going)
+      8 unsettled: terminal state but supervisor/agent group not confirmed gone within the settle timeout (never a silent success).
+  --legacy-exit (optional, any command): collapse the exit code to 0 ok | 1 any failure/denial/conflict/wait-timeout | 2 usage,
+      for wrappers that only understand 0/1/2 (docs/LIFECYCLE.md "Legacy exit mapping"). Output is unchanged.
+See docs/LIFECYCLE.md."""
+import json, os, signal, sys, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+import adapters  # noqa: F401  (registers the adapter registry with core.adapter_port)
+from core import run_lifecycle as rl
+from core import safety
+
+
+def num(a, flag, integer=False, positive=True):
+    """Optional numeric flag through THE one parser (core.safety.parse_number): NaN/inf/negative/hex/overflow -> NumberError (exit 2)."""
+    v = opts(a, flag)
+    return None if v is None else safety.parse_number(v, flag, positive=positive, integer=integer)
+
+
+def opts(a, flag, many=False):
+    vals = [a[i + 1] for i, x in enumerate(a) if x == flag and i + 1 < len(a)]
+    return vals if many else (vals[0] if vals else None)
+
+
+def strip(a, valued):
+    """positional args (flags with values removed)."""
+    out, i = [], 0
+    while i < len(a):
+        if a[i] in valued:
+            i += 2
+        elif a[i].startswith("--"):
+            i += 1
+        else:
+            out.append(a[i]); i += 1
+    return out
+
+
+VALUED = {"--state-dir", "--config", "--org", "--team", "--project", "--adapter", "--cwd", "--task-file", "--tier", "--model",
+          "--provider", "--sandbox", "--timeout", "--after", "--est-tokens", "--var", "--log-dir", "--older-than", "--keep-last",
+          "--max-bytes", "--interval", "--max-iterations", "--settle-timeout"}
+
+
+def show(st, as_json):
+    if as_json:
+        print(json.dumps(st, indent=1, sort_keys=True))
+    else:
+        print("%s  %s%s" % (st["name"], st["state"], ("  (%s)" % st["reason"]) if st.get("reason") else ""))
+
+
+def recover_loop(root, cfg, restart, interval, max_iter):
+    """Scheduled recover: one process, repeat every `interval` seconds. Safe next to a cron/systemd-timer one-shot: a
+    non-blocking flock on <state>/.recover.lock makes concurrent recovers take turns instead of racing."""
+    interval = max(1.0, interval)
+    stop = []
+    for sg in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sg, lambda *_: stop.append(1))
+    os.makedirs(root, exist_ok=True)
+    n = 0
+    while not stop:
+        n += 1
+        res = rl.recover(root, cfg, restart=restart, wait=False)     # None = another recover holds <state>/.recover.lock: skip this turn
+        for r in res or []:
+            print("%s  %s -> %s" % (r["name"], r["action"], r["state"]), flush=True)
+        if max_iter and n >= max_iter:
+            break
+        end = time.time() + interval
+        while not stop and time.time() < end:
+            time.sleep(min(0.2, max(0.0, end - time.time())))
+    return 0
+
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__, file=sys.stderr if not a else sys.stdout)
+        return 2 if not a else 0
+    if "--help" in a or "-h" in a:                    # K1: help anywhere on the line is a pure print: no state dir, no audit entry
+        print(__doc__); return 0
+    root = os.path.abspath(opts(a, "--state-dir") or rl.default_state_dir())
+    layers = [(n, opts(a, "--" + n)) for n in ("org", "team", "project") if opts(a, "--" + n)]
+    try:
+        cfg, lviol = rl.load_config(opts(a, "--config") or os.environ.get("KIT_CONFIG"), layers)
+    except (OSError, ValueError, rl.LifecycleError) as ex:
+        print("kit-run: bad config: %s" % safety.safe_text(str(ex), 300), file=sys.stderr); return 2
+    for v in lviol:
+        print("kit-run: config layer %s tried to relax %s (ignored)" % (v["layer"], v["key"]), file=sys.stderr)
+    pos = strip(a, VALUED)
+    if not pos:
+        print(__doc__, file=sys.stderr); return 2
+    cmd, rest = pos[0], pos[1:]
+    if (cmd == "start" and not (len(rest) == 1 and opts(a, "--adapter") and opts(a, "--cwd") and opts(a, "--task-file"))) or (cmd == "send" and len(rest) != 2):
+        print(__doc__, file=sys.stderr); return 2     # K1: a usage error creates nothing (checked BEFORE the config-resolution audit entry)
+    if cmd in ("start", "send", "cancel", "recover", "gc"):
+        rl.audit_config(root, cfg, [n for n, _ in layers] or (["config"] if opts(a, "--config") or os.environ.get("KIT_CONFIG") else []), lviol)
+    as_json = "--json" in a
+    try:
+        if cmd == "start":
+            if len(rest) != 1 or not (opts(a, "--adapter") and opts(a, "--cwd") and opts(a, "--task-file")):
+                print(__doc__, file=sys.stderr); return 2
+            vars_ = dict(kv.split("=", 1) for kv in opts(a, "--var", True) if "=" in kv)
+            code, st = rl.start(root, rest[0], opts(a, "--adapter"), opts(a, "--cwd"), opts(a, "--task-file"), cfg,
+                                tier=opts(a, "--tier"), model=opts(a, "--model"), provider=opts(a, "--provider"),
+                                sandbox=opts(a, "--sandbox") or "workspace-write",
+                                timeout_s=num(a, "--timeout"),
+                                after=opts(a, "--after", True), est_tokens=opts(a, "--est-tokens"),          # validated by rl.start (safety.parse_est_tokens) before anything is created
+                                vars_=vars_, log_dir=opts(a, "--log-dir"))
+            if code == rl.EXIT_DENIED:
+                print("kit-run: DENIED %s: %s" % (rest[0], st["reason"]), file=sys.stderr)
+                show(st, as_json); return code
+            if "--wait" in a:
+                code, st = rl.wait(root, rest[0])
+            show(st, as_json); return code
+        if cmd == "send":
+            if len(rest) != 2:
+                print(__doc__, file=sys.stderr); return 2
+            code, st = rl.send(root, rest[0], rest[1], cfg, timeout_s=num(a, "--timeout"))
+            if "--wait" in a:
+                code, st = rl.wait(root, rest[0])
+            show(st, as_json); return code
+        if cmd in ("status", "wait", "cancel") and len(rest) == 1:
+            if cmd == "status":
+                st = rl.load_state(root, rest[0]); show(st, as_json)
+                return 0
+            if cmd == "wait":
+                code, st = rl.wait(root, rest[0], timeout=num(a, "--timeout"))
+            else:
+                code, st = rl.cancel(root, rest[0], cfg, timeout=num(a, "--settle-timeout"))
+            show(st, as_json); return code
+        if cmd == "list":
+            rows = rl.list_runs(root)
+            if as_json:
+                print(json.dumps(rows, indent=1, sort_keys=True))
+            else:
+                for s in rows:
+                    print("%-28s %-10s %-12s %-8s r%d  %s" % (s["name"], s["state"], s["adapter"], s["tier"] or "-", s["rounds"], s["model"] or "-"))
+            return 0
+        if cmd == "gc":
+            from core import retention
+            try:
+                r = retention.gc(root, cfg, older_than=opts(a, "--older-than"), keep_last=opts(a, "--keep-last"),
+                                 max_bytes=opts(a, "--max-bytes"), dry_run=("--dry-run" in a or "--yes" not in a), prune_records="--prune-records" in a)
+            except ValueError as ex:
+                print("kit-run: gc: %s" % ex, file=sys.stderr); return 2
+            if "--yes" not in a and "--dry-run" not in a:
+                print("kit-run: gc is destructive: showing a DRY RUN; pass --yes to remove", file=sys.stderr)
+            if as_json:
+                print(json.dumps(r, indent=1, sort_keys=True))
+            else:
+                for x in r["remove"]:
+                    print("%s %-28s %9d B  %7.2f d  %s" % ("would remove" if r["dry_run"] else ("removed     " if x["name"] in r["removed"] else "SKIPPED     "),
+                                                          x["name"], x["bytes"], x["age_days"], x["reason"]))
+                for x in r["skipped"]:
+                    print("skipped %s: %s" % (x["name"], x["reason"]), file=sys.stderr)
+                print("kit-run: gc %s %d run(s), %d B%s" % ("would remove" if r["dry_run"] else "removed", len(r["remove"] if r["dry_run"] else r["removed"]),
+                      sum(x["bytes"] for x in r["remove"]) if r["dry_run"] else r.get("freed_bytes", 0),
+                      "; still over budget (running/protected runs hold the rest)" if r["over_budget"] else ""))
+            return 0
+        if cmd == "recover" and ("--loop" in a or opts(a, "--interval") is not None):
+            return recover_loop(root, cfg, "--restart" in a, (num(a, "--interval") or 60.0), num(a, "--max-iterations", integer=True))
+        if cmd == "recover":
+            res = rl.recover(root, cfg, restart="--restart" in a)
+            for r in res:
+                print("%s  %s -> %s%s" % (r["name"], r["action"], r["state"], "  restart refused: " + r["restart_refused"] if r.get("restart_refused") else ""))
+            print("kit-run: recovered %d run(s)" % len(res))
+            return 0
+    except rl.LifecycleError as ex:
+        print("kit-run: %s" % ex, file=sys.stderr); return ex.code
+    except safety.NumberError as ex:
+        print("kit-run: %s" % ex, file=sys.stderr); return 2
+    print(__doc__, file=sys.stderr); return 2
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-run")
+_args = [x for x in sys.argv[1:] if x != "--legacy-exit"]
+_rc = main(_args)
+sys.exit(rl.legacy_exit_code(_rc) if len(_args) != len(sys.argv) - 1 else _rc)

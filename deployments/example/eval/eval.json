@@ -1,0 +1,11 @@
+{
+  "expect": {
+    "haiku": "model-h",
+    "sonnet": "model-s",
+    "opus": "model-o"
+  },
+  "executor_env": "KIT_EXECUTOR",
+  "dispatcher": "dispatch.py",
+  "cases_dir": "cases",
+  "workdir_root": "../state/eval"
+}

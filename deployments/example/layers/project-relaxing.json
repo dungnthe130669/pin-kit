@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "layer": "project-relaxing (deliberately tries to loosen org policy)",
+  "policy": {
+    "allowed_providers": [
+      "anthropic",
+      "deepseek"
+    ],
+    "max_cost_per_run": 50,
+    "require_sandbox": false,
+    "secrets_policy": "allow",
+    "require_report": false,
+    "eval_gate": {
+      "min_pass_rate": 0.1
+    }
+  }
+}

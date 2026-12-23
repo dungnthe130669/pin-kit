@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "output claim with quote-anchored citations (ADVISOR-REVIEW.md section 4.5, docs/autonomy/B4-DECISIONS.md E8/E9). The quote is checked mechanically against the stored content by evidence_store.claim_errors (whitespace + NFC normalized); `unverified: true` carries no cites and never justifies a plan step or gate decision.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["text", "cites"],
+  "properties": {
+    "text": {"type": "string", "pattern": "[^ \\t\\n\\r\\f\\v]", "maxLength": 2000},
+    "cites": {"type": "array", "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evidence_id", "quote"],
+      "properties": {
+        "evidence_id": {"type": "string", "pattern": "^ev-[0-9a-f]{16}(?!\\n)$"},
+        "quote": {"type": "string", "maxLength": 300}
+      }
+    }},
+    "unverified": {"type": "boolean"}
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "layer": "org",
+  "tier": "haiku",
+  "models": {
+    "haiku": "m-h"
+  },
+  "policy": {
+    "max_cost_per_run": 2.0
+  }
+}

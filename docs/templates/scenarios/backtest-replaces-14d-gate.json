@@ -1,0 +1,1 @@
+{"name": "backtest-replaces-14d-gate", "gate": {"kind": "calendar_gate", "wait_seconds": 1209600, "replay": {"records": 500, "seconds_per_record": 2.0}}}

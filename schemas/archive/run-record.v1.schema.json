@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pin-kit run record",
+  "description": "One file per run: runs/<name>.json. Missing data is null, never invented. Subset of JSON Schema understood by kit-validate-record: type, enum, required, properties, items, pattern, minimum. Optional synthetic (true = produced by kit-sim/mock-agent, excluded from KPIs by default) and scenario (name of the scenario that produced it).",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "name",
+    "adapter",
+    "cwd",
+    "started_at",
+    "outcome",
+    "outcome_source"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "name": {
+      "type": "string",
+      "pattern": "\\A(?!\\.)[A-Za-z0-9._-]{1,128}\\Z"
+    },
+    "adapter": {
+      "type": "string",
+      "pattern": "^.+$"
+    },
+    "tier": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "haiku",
+        "sonnet",
+        "opus",
+        null
+      ]
+    },
+    "model_requested": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "models_seen": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "profile": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cwd": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "started_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "ended_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "exit_code": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "done",
+        "partial",
+        "failed",
+        "blocked",
+        "aborted",
+        "unknown",
+        "policy_violation"
+      ]
+    },
+    "outcome_source": {
+      "type": "string",
+      "enum": [
+        "report_json",
+        "md_marker",
+        "none"
+      ]
+    },
+    "verified": {
+      "type": "object",
+      "required": [
+        "by",
+        "ok"
+      ],
+      "properties": {
+        "by": {
+          "type": "string",
+          "enum": [
+            "eval",
+            "check",
+            "none"
+          ]
+        },
+        "ok": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "tokens": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "input": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cache_creation": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cache_read": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "output": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "cost": {
+      "type": "object",
+      "required": [
+        "usd",
+        "currency",
+        "price_verified"
+      ],
+      "properties": {
+        "usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "currency": {
+          "type": "string"
+        },
+        "price_table": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "price_verified": {
+          "type": "boolean"
+        }
+      }
+    },
+    "trace": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tool_calls": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "report": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "parent": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "synthetic": {
+      "type": "boolean"
+    },
+    "scenario": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

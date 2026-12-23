@@ -1,0 +1,26 @@
+{
+ "schema_version": 1,
+ "source": "claude-code",
+ "events": [],
+ "summary": {
+  "n_turns": 0,
+  "n_tool_calls": 0,
+  "n_errors": 0,
+  "n_retries": 0,
+  "error_rate": null,
+  "tool_histogram": {},
+  "tokens": {
+   "input": 0,
+   "cache_creation": 0,
+   "cache_read": 0,
+   "output": 0
+  },
+  "models": [],
+  "loops": {
+   "count": 0,
+   "max_run": 0
+  },
+  "longest_stall_s": null,
+  "wall_s": null
+ }
+}

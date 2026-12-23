@@ -1,0 +1,11 @@
+# Template (not installed by anything). One-shot: settle runs whose supervisor died. Pair with kit-recover.timer.
+# Replace the <PLACEHOLDERS>; keep the state dir private to the service user.
+[Unit]
+Description=pin-kit recover (settle orphaned runs)
+
+[Service]
+Type=oneshot
+User=<SERVICE_USER>
+Environment=KIT_RUN_STATE=<STATE_DIR>
+Environment=KIT_CONFIG=<RESOLVED_CONFIG_JSON>
+ExecStart=<KIT_DIR>/bin/kit-run recover

@@ -1,0 +1,4 @@
+{"message":{"model":"m-one","usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":100,"output_tokens":7}}}
+not json
+{"message":{"model":"m-one","usage":{"input_tokens":1,"output_tokens":2}}}
+{"type":"user","message":{"content":"hi"}}

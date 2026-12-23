@@ -1,0 +1,18 @@
+{
+ "id": "sum-numbers",
+ "brief": "nums.txt contains one integer per line. Write the sum of all of them, as a bare integer and a newline, to answer.txt.",
+ "fixtures": {
+  "nums.txt": "12\n30\n7\n101\n"
+ },
+ "checks": [
+  {
+   "type": "sha256",
+   "path": "answer.txt",
+   "sha256": "9a7f91a861f59c0cb27f0af9323d158fdab7740d5e3c8016a60f4b04c0fc41e0"
+  },
+  {
+   "type": "unchanged",
+   "path": "nums.txt"
+  }
+ ]
+}

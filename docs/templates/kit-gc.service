@@ -1,0 +1,13 @@
+# Template. One-shot retention pass: finished run dirs older than retention.days / over retention.max_bytes (from the config),
+# then prune audit segments older than audit.keep_days with the chain checkpoint. Never touches a running run.
+[Unit]
+Description=pin-kit gc (retention) + audit compact
+
+[Service]
+Type=oneshot
+User=<SERVICE_USER>
+Environment=KIT_RUN_STATE=<STATE_DIR>
+Environment=KIT_CONFIG=<RESOLVED_CONFIG_JSON>
+ExecStart=<KIT_DIR>/bin/kit-run gc --yes
+ExecStart=<KIT_DIR>/bin/kit-audit compact --yes
+ExecStart=<KIT_DIR>/bin/kit-audit verify --strict

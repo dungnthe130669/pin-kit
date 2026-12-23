@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""kit-gate check  --config RESOLVED.json|--org F --team F --project F  --tier T [--model M] [--adapter A] [--state-dir D] [--json]
+kit-gate record --suite S --tier T [--model M] --passed N --total N --out FILE [--finished EPOCH]
+kit-gate show   --config ... [--state-dir D]       print the active gate and the newest matching result
+`check` evaluates policy.eval_gate exactly as `kit-run start` does: exit 0 allowed (or no gate), 3 denied (prints one
+`DENY [code]: reason` per cause), 2 usage. `record` writes a result file in the format the gate reads (kit-eval --suite
+does the same for a real eval run). Relative results_dir resolves against --state-dir (default: kit-run's state dir).
+See docs/CONFIG.md (eval_gate) and docs/SECURITY-MODEL.md."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+from core import config, gate, safety
+import adapters  # noqa: F401  (registers the adapter registry with core.adapter_port)
+from core import run_lifecycle as rl
+
+
+def arg(a, f, d=None):
+    return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+
+
+def cfg_from(a):
+    layers = [(n, json.load(open(arg(a, "--" + n)))) for n in ("org", "team", "project") if arg(a, "--" + n)]
+    if layers:
+        return config.resolve(layers)["config"]
+    p = arg(a, "--config") or os.environ.get("KIT_CONFIG")
+    if not p:
+        raise ValueError("need --config or layers")
+    c = json.load(open(p))
+    return c.get("config", c)
+
+
+def main(a):
+    if not a:
+        print(__doc__, file=sys.stderr); return 2
+    cmd = a[0]
+    try:
+        if cmd == "record":
+            if not (arg(a, "--suite") and arg(a, "--out") and arg(a, "--passed") and arg(a, "--total")):
+                print(__doc__, file=sys.stderr); return 2
+            passed = safety.parse_int(arg(a, "--passed"), "--passed")
+            total = safety.parse_int(arg(a, "--total"), "--total")
+            if passed > total:
+                print("kit-gate: --passed exceeds --total", file=sys.stderr); return 2
+            r = gate.write_result(arg(a, "--out"), arg(a, "--suite"), arg(a, "--tier"), arg(a, "--model"), passed, total, safety.parse_number(arg(a, "--finished"), "--finished") if arg(a, "--finished") is not None else None)
+            print("recorded %s pass_rate=%.3f -> %s" % (r["suite"], r["pass_rate"], arg(a, "--out")))
+            return 0
+        if cmd in ("check", "show"):
+            root = os.path.abspath(arg(a, "--state-dir") or rl.default_state_dir())
+            cfg = cfg_from(a)
+            tier = arg(a, "--tier")
+            model = rl.resolve_model(cfg, arg(a, "--adapter"), tier, arg(a, "--model"))      # exactly what `kit-run start` resolves; unresolved => the gate denies
+            g = ((cfg.get("policy") or {}).get("eval_gate")) or {}
+            if cmd == "show":
+                print(json.dumps({"gate": g, "results_dir": gate.results_dir(cfg, root)}, indent=1, sort_keys=True))
+                return 0
+            den = gate.evaluate(cfg, tier, model, root)
+            if "--json" in a:
+                print(json.dumps({"allowed": not den, "gate_active": g.get("min_pass_rate") is not None,
+                                  "denials": [{"code": c, "reason": r} for c, r in den]}, indent=1))
+            else:
+                for c, r in den:
+                    print("DENY [%s]: %s" % (c, r), file=sys.stderr)
+                print("allowed" if not den else "denied (%d)" % len(den))
+            return 3 if den else 0
+    except (config.ConfigError, OSError, ValueError, KeyError) as ex:
+        print("kit-gate: %s" % ex, file=sys.stderr); return 2
+    print(__doc__, file=sys.stderr); return 2
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-gate")
+sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,162 @@
+"""kit-init: generate layered config files (org / team / project) + README + CI script + sample policy pack.
+Templates: minimal (visibility, light guard rails) | strict (every enforced control on). Pure functions; the CLI writes files.
+`_comment` is a reserved top-level key that the resolver drops, so the generated JSON carries its own explanation."""
+import json
+import os
+
+from core import safety
+
+
+def _ri(s):
+    """Untrusted value -> value-free identifier for error text (core.safety.redact_identifier)."""
+    from core import safety
+    return safety.redact_identifier(s if isinstance(s, str) else str(s))
+
+
+SCOPES = ("org", "team", "project")
+TEMPLATES = ("minimal", "strict")
+
+CONFIG_VERSION = 2
+# Vendor/model names are NOT known here: the caller (bin/kit-init, a deployment) injects the tier map (an adapter's `tier_models`),
+# the adapter names and the example provider list. With nothing injected the scaffold writes one neutral, unpinned tier.
+NEUTRAL_TIERS = {"default": None}
+
+POLICY = {
+    "minimal": {
+        "require_report": True,
+        "secrets_policy": "scan-output",
+        "allow_nested_runs": False,
+    },
+    "strict": {
+        "allowed_providers": "@EXAMPLE_PROVIDERS@",                      # EXAMPLE list: replaced by catalog names; edit to your approved providers
+        "max_cost_per_run": 5.0,
+        "require_sandbox": True,
+        "require_report": True,
+        "secrets_policy": "deny-on-detect",
+        "allow_nested_runs": False,
+        "eval_gate": {"suite": "smoke", "min_pass_rate": 0.9, "max_age_days": 30, "results_dir": "eval-results"},
+    },
+}
+
+POLICY_NOTES = [
+    "policy keys are MONOTONIC: a lower layer can only tighten; a looser value is ignored and reported (kit-config resolve exits 1).",
+    "secrets_policy: off < scan-output (redact + record) < deny-on-detect (also ends the run as policy_violation).",
+    "eval_gate: kit-run start is denied unless <state dir>/<results_dir> holds a fresh result of `suite` >= min_pass_rate for the run's tier/model.",
+    "set eval_gate.suite AND results_dir here at the org layer: lower layers cannot change them once set.",
+]
+
+
+def _tiers(tier_models):
+    return dict(tier_models) if tier_models else dict(NEUTRAL_TIERS)
+
+
+def _policy(template, providers_):
+    pol = json.loads(json.dumps(POLICY[template]))
+    if pol.get("allowed_providers") == "@EXAMPLE_PROVIDERS@":
+        pol["allowed_providers"] = list(providers_) or []
+        if not pol["allowed_providers"]:
+            del pol["allowed_providers"]
+    return pol
+
+
+def org_layer(template, tier_models=None, adapters=(), providers_=()):
+    tiers = _tiers(tier_models)
+    names = list(tiers)
+    return {"_comment": ["ORG layer: owned by the platform/security team. Everything under `policy` is a floor for all teams."]
+                        + POLICY_NOTES,
+            "schema_version": CONFIG_VERSION, "layer": "org", "tier": names[len(names) // 2], "models": tiers,
+            "agents": {"allowed_adapters": list(adapters), "headless": {"timeout_s": 900}},
+            "audit": {"max_bytes": 5242880},
+            "policy": _policy(template, providers_)}
+
+
+def team_layer(template, tier_models=None, adapters=(), providers_=()):
+    pol = {"max_cost_per_run": 2.0} if template == "strict" else {}
+    return {"_comment": ["TEAM layer: owned by the team lead. May only TIGHTEN org policy (narrow lists, lower ceilings, raise gates).",
+                         "Example below lowers the per-run cost ceiling; delete or edit it."],
+            "schema_version": CONFIG_VERSION, "layer": "team", "policy": pol}
+
+
+def project_layer(template, tier_models=None, adapters=(), providers_=()):
+    return {"_comment": ["PROJECT layer: owned by the repo. Defaults only (tier, vars); policy here can still only tighten."],
+            "schema_version": CONFIG_VERSION, "layer": "project", "tier": list(_tiers(tier_models))[0], "policy": {}}
+
+
+LAYERS = {"org": org_layer, "team": team_layer, "project": project_layer}
+
+CI = """#!/usr/bin/env bash
+# Generic CI check for a pin-kit config repo. Plain shell: wire it into any CI system as one step.
+# Needs the kit tools on PATH (pip install pin-kit, or <kit checkout>/bin). Exit non-zero fails the build.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+LAYERS=""
+for l in org team project; do [ -f "$l.json" ] && LAYERS="$LAYERS --$l $l.json"; done
+kit-config validate $(ls org.json team.json project.json 2>/dev/null)
+kit-config resolve $LAYERS --out /tmp/kit-resolved.json >/dev/null    # exit 1 = a layer tried to relax policy
+# state dir of the deployment under audit (set KIT_RUN_STATE, or pass it here); skip if none yet
+if [ -n "${KIT_RUN_STATE:-}" ] && [ -d "$KIT_RUN_STATE/audit" ]; then
+  kit-audit verify --state-dir "$KIT_RUN_STATE"                       # exit 1 = audit log tampered
+  kit-audit head --state-dir "$KIT_RUN_STATE" >> audit-heads.txt      # commit/publish this file: external tail anchor
+fi
+echo "kit CI OK"
+"""
+
+README = """# pin-kit configuration (generated by kit-init, template: {template})
+
+Layers (outermost first): `org.json` -> `team.json` -> `project.json`. Resolve them with
+
+    kit-config resolve --org org.json --team team.json --project project.json --explain
+
+Run an agent under the policy:
+
+    kit-run --org org.json --team team.json --project project.json start NAME --adapter {adapter} --cwd DIR --task-file TASK --wait
+
+Rules of the road
+- **Policy only tightens downward.** A team/project value that is looser than an inherited one is ignored and reported.
+- `policy.secrets_policy`: `off` < `scan-output` < `deny-on-detect`. After each run the kit scans its own artifacts
+  (stdout/stderr logs, trace, report), redacts hits as `[REDACTED:<rule>:<sha8>]`, records a violation (never the value), and
+  under `deny-on-detect` ends the run as `policy_violation`. Add rules with `"secrets": {{"rules": [{{"name": "...", "pattern": "..."}}]}}`.
+- `policy.eval_gate`: `kit-run start` is denied until a fresh eval result exists. Write one with `kit-eval --suite NAME --out F`
+  or `kit-gate record`; check without starting a run with `kit-gate check --org ... --tier {tier}`.
+- Every start/send/cancel/denial/violation/finish/config-resolution is appended to a hash-chained log in `<state dir>/audit/`.
+  `kit-audit verify` detects edits; publish `kit-audit head` somewhere the run user cannot write.
+- `policy-pack/{template}.json` is the same policy block as a standalone file you can copy into another org layer.
+- `ci/kit-ci.sh` is a plain-shell check (validate, resolve, audit verify). Generic; no CI vendor syntax.
+
+Who owns what: see docs/ADOPTION.md in the kit repository (governance model).
+"""
+
+
+def render(obj):
+    return json.dumps(obj, indent=2, sort_keys=False) + "\n"
+
+
+def plan(scope, template, tier_models=None, adapters=(), providers_=(), adapter="ADAPTER"):
+    """-> {relative path: (content, mode)} for `kit-init <scope> --template <template>`. tier_models/adapters/providers_ are injected
+    by the caller (core knows no vendor); `adapter` is only the name shown in the README example."""
+    if scope not in SCOPES or template not in TEMPLATES:
+        raise ValueError("scope must be one of %s and template one of %s" % (SCOPES, TEMPLATES))
+    tier0 = list(_tiers(tier_models))[0]
+    files = {scope + ".json": (render(LAYERS[scope](template, tier_models, adapters, providers_)), 0o644),
+             "README.md": (README.format(template=template, adapter=adapter, tier=tier0), 0o644)}
+    if scope == "org":
+        files["policy-pack/%s.json" % template] = (render({"_comment": ["Sample policy pack (%s). Copy the `policy` block into an org layer." % template],
+                                                          "policy": _policy(template, providers_)}), 0o644)
+        files["ci/kit-ci.sh"] = (CI, 0o755)
+    return files
+
+
+def write(scope, template, directory, force=False, **inject):
+    """Write the plan. Refuses to overwrite existing files unless force (README.md/ci are skipped silently when present and
+    identical-purpose). -> (written, skipped)."""
+    written, skipped = [], []
+    for rel, (content, mode) in plan(scope, template, **inject).items():
+        path = os.path.join(directory, rel)
+        if os.path.exists(path) and not force:
+            if rel in ("README.md",) or rel.startswith(("ci/", "policy-pack/")):
+                skipped.append(rel)
+                continue
+            raise FileExistsError("%s exists (use --force to overwrite)" % _ri(path))
+        safety.write_atomic(path, content.encode("utf-8"), mode=mode)
+        written.append(rel)
+    return written, skipped

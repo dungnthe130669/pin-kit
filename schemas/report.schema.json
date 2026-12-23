@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pin-kit machine-readable report",
+  "description": "Written by an executor next to its prose report: reports/<name>.json. status=done only if everything asked is finished and verified. Strings are short (<100 chars). Semantic rules (done => left empty, tests.fail == 0, name matches) are enforced by kit-validate-report, not by this schema.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "name",
+    "status",
+    "commits",
+    "pr",
+    "tests",
+    "left",
+    "needs_human"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "enum": [
+        2
+      ]
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^(?!\\.)[A-Za-z0-9._-]{1,128}$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "partial",
+        "failed"
+      ]
+    },
+    "commits": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 99
+      }
+    },
+    "pr": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tests": {
+      "type": "object",
+      "required": [
+        "pass",
+        "fail"
+      ],
+      "properties": {
+        "pass": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fail": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "left": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 99
+      }
+    },
+    "needs_human": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 99
+      }
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "adapter": "claude-code",
+  "cost": {
+    "currency": "USD",
+    "price_table": null,
+    "price_verified": false,
+    "usd": null
+  },
+  "cwd": "/w",
+  "ended_at": "2026-01-02T01:01:00Z",
+  "exit_code": null,
+  "model_requested": null,
+  "models_seen": [],
+  "name": "r4",
+  "outcome": "blocked",
+  "outcome_source": "md_marker",
+  "parent": null,
+  "profile": null,
+  "report": null,
+  "schema_version": 1,
+  "session_id": null,
+  "started_at": "2026-01-02T01:00:00Z",
+  "tier": "sonnet",
+  "tokens": null,
+  "trace": null,
+  "verified": {
+    "by": "none",
+    "ok": null
+  }
+}

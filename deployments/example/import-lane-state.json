@@ -1,0 +1,20 @@
+{
+ "state_dir": "../../tests/fixtures/state",
+ "transcripts_dir": "../../tests/fixtures/transcripts",
+ "tiers": [
+  "haiku",
+  "sonnet",
+  "opus"
+ ],
+ "md_last_line": {
+  "blocked": "\\bBLOCKED\\b",
+  "done": "\\bDONE\\b"
+ },
+ "wait_map": {
+  "approval": "human_gate",
+  "cooldown": "calendar_gate",
+  "blocked_by": "dependency",
+  "throttled": "rate_limit",
+  "immediate": "none"
+ }
+}

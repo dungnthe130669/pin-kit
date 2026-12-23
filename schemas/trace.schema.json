@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pin-kit neutral trace",
+  "description": "Neutral per-session trace. Never contains message text or tool arguments: only tool NAMES, sizes and sha8 hashes of arguments (for loop detection). Missing data = null (summary.tokens is null with usage_known=false when no turn reported usage). schema_version 3; v1/v2 traces load through core.upgrade.upgrade_trace.",
+  "type": "object",
+  "required": ["schema_version", "source", "events", "summary"],
+  "properties": {
+    "schema_version": {"type": "integer", "enum": [3]},
+    "source": {"type": "string"},
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["i", "kind"],
+        "properties": {
+          "i": {"type": "integer", "minimum": 0},
+          "kind": {"type": "string", "enum": ["turn", "tool_call", "tool_result"]},
+          "t": {"type": ["number", "null"]},
+          "model": {"type": ["string", "null"]},
+          "usage": {"type": ["object", "null"], "description": "null = the log carried no usage for this turn (never zeros)"},
+          "tool": {"type": ["string", "null"]},
+          "args_sha8": {"type": ["string", "null"], "maxLength": 8},
+          "args_size": {"type": ["integer", "null"], "minimum": 0},
+          "ok": {"type": ["boolean", "null"]},
+          "result_size": {"type": ["integer", "null"], "minimum": 0},
+          "duration_s": {"type": ["number", "null"]},
+          "retry": {"type": ["boolean", "null"]}
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["usage_known", "usage_complete", "n_turns", "n_tool_calls", "n_errors", "error_rate", "tool_histogram", "tokens", "models", "loops", "longest_stall_s", "wall_s"],
+      "properties": {
+        "n_turns": {"type": "integer", "minimum": 0},
+        "n_tool_calls": {"type": "integer", "minimum": 0},
+        "n_errors": {"type": "integer", "minimum": 0},
+        "n_retries": {"type": "integer", "minimum": 0},
+        "error_rate": {"type": ["number", "null"]},
+        "tool_histogram": {"type": "object"},
+        "usage_known": {"type": "boolean", "description": "SOME turn reported usage"},
+        "usage_complete": {"type": "boolean", "description": "there is at least one turn AND every turn reported usage; false with usage_known=true = partial (tokens is a lower bound)"},
+        "turns_with_usage": {"type": "integer", "minimum": 0},
+        "tokens": {"type": ["object", "null"], "description": "null when usage_known is false", "properties": {"input": {"type": "integer", "minimum": 0}, "cache_creation": {"type": "integer", "minimum": 0}, "cache_read": {"type": "integer", "minimum": 0}, "output": {"type": "integer", "minimum": 0}}},
+        "models": {"type": "array", "items": {"type": "string"}},
+        "loops": {"type": "object"},
+        "longest_stall_s": {"type": ["number", "null"]},
+        "wall_s": {"type": ["number", "null"]}
+      }
+    }
+  }
+}

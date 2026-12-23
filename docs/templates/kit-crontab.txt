@@ -1,0 +1,6 @@
+# Template: crontab line equivalents (crontab -e as the service user). Use EITHER these OR the systemd units.
+# Paths are placeholders. `kit-run gc` exits 2 (and deletes nothing) if no retention is configured anywhere.
+KIT_RUN_STATE=<STATE_DIR>
+KIT_CONFIG=<RESOLVED_CONFIG_JSON>
+*/5 * * * *  <KIT_DIR>/bin/kit-run recover >>"<STATE_DIR>/recover.log" 2>&1
+17 3 * * *   <KIT_DIR>/bin/kit-run gc --yes && <KIT_DIR>/bin/kit-audit compact --yes && <KIT_DIR>/bin/kit-audit verify --strict >>"<STATE_DIR>/gc.log" 2>&1

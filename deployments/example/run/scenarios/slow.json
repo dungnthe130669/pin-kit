@@ -1,0 +1,1 @@
+{"name":"slow","mode":"ok","exit":0,"tokens":{"input":300,"output":80},"report":{"status":"done"},"default":[{"sleep":1.5},{"print":"slow work done"}]}

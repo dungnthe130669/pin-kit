@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""kit-hook-test <hook command> <fixtures.jsonl> [--exit-style neutral|exit2-blocks]  (claude-code = deprecated alias) [--fail-mode closed|open] [--timeout S]
+                [--state-dir D] [--json]
+Point it at ANY hook (quote the command, e.g. "./my-hook --flag") to check it against hook_contract v1. Each fixtures line:
+  {"name": str, "event": {tool_name, tool_input, phase, run}, "expect": {"decision": "allow|deny|ask",
+   "min_redactions": N?, "rules_include": [..]?}}
+(strings may contain {{synth:github-token|aws-access-key-id|api-key-sk}}: expanded at runtime, so fixtures hold no literal secret)
+Checks per fixture: the hook runs, its exit code and stdout are contract-valid for the chosen exit style (a violation is a FAIL
+even if the fail mode would hide it), and the decision equals `expect`. With --state-dir every decision is audited.
+Never prints event contents. Exit: 0 all pass, 1 any fail, 2 usage."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+import adapters  # noqa: F401  (registers deprecated exit-style aliases)
+from core import hook_contract as hc
+from core import safety
+
+
+def arg(a, f, d=None):
+    return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+
+
+def main(a):
+    pos, i = [], 0
+    while i < len(a):
+        if a[i] in ("--exit-style", "--fail-mode", "--timeout", "--state-dir"):
+            i += 2
+        elif a[i].startswith("--"):
+            i += 1
+        else:
+            pos.append(a[i]); i += 1
+    style, fm = hc.normalize_style(arg(a, "--exit-style", "neutral")), arg(a, "--fail-mode", "closed")
+    if len(pos) != 2 or style not in hc.EXIT_STYLES or fm not in hc.FAIL_MODES:
+        print(__doc__, file=sys.stderr); return 2
+    try:
+        fixtures = [json.loads(l) for l in open(pos[1]) if l.strip() and not l.startswith("#")]
+    except (OSError, ValueError) as ex:
+        print("kit-hook-test: bad fixtures: %s" % ex, file=sys.stderr); return 2
+    try:
+        to = safety.parse_number(arg(a, "--timeout", "10"), "--timeout", positive=True, maximum=3600)
+    except safety.NumberError as ex:
+        print("kit-hook-test: %s" % ex, file=sys.stderr); return 2
+    results, bad = [], 0
+    for n, fx in enumerate(fixtures, 1):
+        name = fx.get("name") or "fixture-%d" % n
+        exp = fx.get("expect") or {}
+        dec, failure = hc.run_hook(pos[0], hc.expand_synth(fx.get("event")), fail_mode=fm, style=style,
+                                   timeout=to, state_root=arg(a, "--state-dir"))
+        why = []
+        if failure:
+            why.append("contract failure: %s" % failure)
+        if dec["decision"] != exp.get("decision"):
+            why.append("decision %s != expected %s" % (dec["decision"], exp.get("decision")))
+        if len(dec["redactions"]) < (safety.bucket(exp.get("min_redactions", 0)) or 0):
+            why.append("redactions %d < %s" % (len(dec["redactions"]), exp["min_redactions"]))
+        miss = set(exp.get("rules_include") or []) - {r["rule"] for r in dec["redactions"]}
+        if miss:
+            why.append("missing rules %s" % sorted(miss))
+        results.append({"name": name, "pass": not why, "decision": dec["decision"], "failure": failure, "why": why})
+        bad += bool(why)
+    if "--json" in a:
+        print(json.dumps({"contract": hc.CONTRACT_VERSION, "exit_style": style, "fail_mode": fm, "results": results}, indent=1))
+    else:
+        for r in results:
+            print("%-4s %-40s %s%s" % ("PASS" if r["pass"] else "FAIL", r["name"], r["decision"], "" if r["pass"] else "  <- " + "; ".join(r["why"])))
+        print("kit-hook-test: contract v%d, %d/%d passed (exit-style=%s fail-mode=%s)" % (hc.CONTRACT_VERSION, len(results) - bad, len(results), style, fm))
+    return 1 if bad else 0
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-hook-test")
+sys.exit(main(sys.argv[1:]))

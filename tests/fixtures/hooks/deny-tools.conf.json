@@ -1,0 +1,1 @@
+{"deny": ["Bash", "Web*"], "ask": ["Write"], "allow": ["Read", "Glob"]}

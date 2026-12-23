@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""kit-audit verify [--state-dir D] [--strict] [--json]   check the hash chain, seq continuity and the HEAD tail anchor
+kit-audit tail   [--state-dir D] [-n N]                   last N events (default 20) as JSON lines
+kit-audit head   [--state-dir D]                          print `<seq> <hash>`: publish it somewhere the run user cannot write
+kit-audit rotate [--state-dir D]                          close the current segment now (also automatic at audit.max_bytes)
+kit-audit compact [--state-dir D] [--keep-days N] [--config RESOLVED.json] [--yes] [--dry-run] [--json]
+                                                          DRY RUN unless --yes (destructive)
+                                                          prune rotated segments older than N days (default audit.keep_days from
+                                                          config; a flag can only SHORTEN it); writes a chain checkpoint
+Exit: 0 intact, 1 tampering/inconsistency detected, 2 usage. The log lives in <state dir>/audit/ (docs/SECURITY-MODEL.md)."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+from core import audit
+from core import safety
+import adapters  # noqa: F401  (registers the adapter registry with core.adapter_port)
+from core import run_lifecycle as rl
+
+
+def arg(a, f, d=None):
+    return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+
+
+def main(a):
+    if not a:
+        print(__doc__, file=sys.stderr); return 2
+    try:
+        return _main(a)
+    except safety.NumberError as ex:
+        print("kit-audit: %s" % ex, file=sys.stderr); return 2
+
+
+def _main(a):
+    root = os.path.abspath(arg(a, "--state-dir") or rl.default_state_dir())
+    cmd = a[0]
+    if cmd == "verify":
+        r = audit.verify(root, strict="--strict" in a)
+        if "--json" in a:
+            print(json.dumps(r, indent=1, sort_keys=True))
+        else:
+            for w in r["warnings"]:
+                print("WARN  " + w, file=sys.stderr)
+            for e in r["errors"]:
+                print("TAMPER/ERROR  " + e, file=sys.stderr)
+            print("audit OK: %d line(s) in %d segment(s)" % (r["lines"], r["segments"]) if r["ok"] else "audit verification FAILED (%d problem(s))" % len(r["errors"]))
+        return 0 if r["ok"] else 1
+    if cmd == "tail":
+        for e in audit.read(root, safety.parse_int(arg(a, "-n", "20"), "-n")):
+            print(json.dumps(e, sort_keys=True))
+        return 0
+    if cmd == "head":
+        h = audit.read_head(audit.audit_dir(root))
+        if h is None or h.get("_bad"):
+            print("kit-audit: no HEAD", file=sys.stderr); return 1
+        print("%s %s" % (h["seq"], h["hash"]))
+        return 0
+    if cmd == "compact":
+        try:
+            cfg, _ = rl.load_config(arg(a, "--config") or os.environ.get("KIT_CONFIG"), [])
+        except (OSError, ValueError, rl.LifecycleError) as ex:
+            print("kit-audit: bad config: %s" % safety.safe_text(str(ex), 300), file=sys.stderr); return 2
+        try:
+            days = rl.effective_days(((cfg or {}).get("audit") or {}).get("keep_days"), arg(a, "--keep-days"))
+        except ValueError as ex:
+            print("kit-audit: %s" % ex, file=sys.stderr); return 2
+        if days is None:
+            print("kit-audit: compact needs --keep-days N or audit.keep_days in the config", file=sys.stderr); return 2
+        dry = "--dry-run" in a or "--yes" not in a
+        if dry and "--dry-run" not in a:
+            print("kit-audit: compact is destructive: showing a DRY RUN; pass --yes to prune", file=sys.stderr)
+        r = audit.compact(root, days, dry_run=dry)
+        if r.get("error"):
+            print("kit-audit: " + r["error"], file=sys.stderr); return 1
+        if r["pruned"] and not dry:
+            audit.safe_append(root, "compact", None, {"count": len(r["pruned"])})
+        if "--json" in a:
+            print(json.dumps(r, indent=1, sort_keys=True))
+        else:
+            print("%s%d segment(s), %d line(s)%s" % ("would prune " if dry else "pruned ", len(r["pruned"]), r["lines"],
+                  "" if not r["pruned"] else ": " + " ".join(r["pruned"])))
+        return 0
+    if cmd == "rotate":
+        try:
+            d = audit.rotate(root)
+        except audit.AuditTamperError as ex:
+            print("kit-audit: rotate refused: %s (run `kit-audit verify`)" % ex, file=sys.stderr); return 1
+        print("rotated -> %s" % d if d else "nothing to rotate")
+        return 0
+    print(__doc__, file=sys.stderr); return 2
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-audit")
+sys.exit(main(sys.argv[1:]))

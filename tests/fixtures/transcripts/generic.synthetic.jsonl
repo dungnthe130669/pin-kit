@@ -1,0 +1,5 @@
+{"ts":"2026-01-01T00:00:00Z","model":"model-gen-a","usage":{"in":100,"cached":40,"cw":5,"out":20}}
+{"ts":"2026-01-01T00:00:01Z","tool":{"name":"sh","args":{"c":"ls"},"id":"x1"}}
+{"ts":"2026-01-01T00:00:02Z","tool_result":{"id":"x1","ok":false}}
+{"ts":"2026-01-01T00:00:03Z","tool":{"name":"sh","args":{"c":"ls"},"id":"x2"}}
+{"ts":"2026-01-01T00:00:04Z","tool_result":{"id":"x2","ok":true}}

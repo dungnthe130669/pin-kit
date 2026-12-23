@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pin-kit"
+license = {text = "Apache-2.0"}
+dynamic = ["version"]
+description = "Vendor- and provider-neutral operating kit for agent harnesses: run lifecycle, adapters, layered policy, records, traces, KPIs."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []          # stdlib only, by design
+
+[tool.setuptools]
+packages = ["core", "adapters", "providers", "schemas"]
+# every kit-* tool (plus the offline mock agent) is a plain executable script; they import the packages above
+script-files = [
+  "bin/kit-audit", "bin/kit-bench", "bin/kit-bsh", "bin/kit-calibrate", "bin/kit-config", "bin/kit-conformance", "bin/kit-cost", "bin/kit-eval", "bin/kit-gate", "bin/kit-gate-audit", "bin/kit-hook-deny-tools", "bin/kit-hook-secret-scan", "bin/kit-hook-test", "bin/kit-import", "bin/kit-init",
+  "bin/kit-kpi", "bin/kit-run", "bin/kit-shadow", "bin/kit-sim", "bin/kit-tier-smoke", "bin/kit-trace", "bin/kit-trace-summary",
+  "bin/kit-validate-record", "bin/kit-validate-report", "bin/mock-agent",
+]
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}
+
+[tool.setuptools.package-data]
+providers = ["catalog.json"]
+adapters = ["generic-mapping.json"]
+schemas = ["*.json", "archive/*.json", "autonomy/*.json"]
+core = ["data/*.json"]

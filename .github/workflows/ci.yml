@@ -1,0 +1,26 @@
+# CI = scripts/ci.sh, nothing else. No secrets, no deploy, no publish, read-only token.
+# Python matrix: stdlib-only code with requires-python >=3.10. 3.10 and 3.12 were run locally (see CHANGELOG 0.12.0);
+# 3.11 and 3.13 are UNVERIFIED until this workflow has actually run.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: ./scripts/ci.sh

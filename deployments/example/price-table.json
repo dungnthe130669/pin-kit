@@ -1,0 +1,11 @@
+{
+  "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+  "retrieved": "2026-12-07",
+  "unit": "USD per million tokens (standard API list price; excludes batch, regional uplift, long-context surcharge)",
+  "price_verified": true,
+  "families": {
+    "opus":   {"input": 4.0, "output": 20.0, "cache_write_5m": 5.0,   "cache_write_1h": 8.0, "cache_read": 0.20},
+    "sonnet": {"input": 2.0, "output": 10.0, "cache_write_5m": 2.5,   "cache_write_1h": 4.0, "cache_read": 0.10},
+    "haiku":  {"input": 0.10, "output": 0.50, "cache_write_5m": 0.125, "cache_write_1h": 0.20, "cache_read": 0.01}
+  }
+}

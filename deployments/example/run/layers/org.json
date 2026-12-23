@@ -1,0 +1,80 @@
+{
+  "layer": "org",
+  "tier": "sonnet",
+  "models": {
+    "haiku": "claude-haiku-5-5",
+    "sonnet": "claude-sonnet-5-5",
+    "opus": "claude-opus-5-5"
+  },
+  "adapter_models": {
+    "codex": {
+      "haiku": "gpt-6.2-sol",
+      "sonnet": "gpt-6.2-sol"
+    },
+    "gemini-cli": {
+      "haiku": "gemini-4-neon",
+      "sonnet": "gemini-4-neon"
+    }
+  },
+  "agents": {
+    "allowed_adapters": [
+      "claude-code",
+      "codex",
+      "gemini-cli",
+      "aider",
+      "opencode",
+      "generic-jsonl"
+    ],
+    "headless": {
+      "timeout_s": 30
+    },
+    "generic_mapping": "{kit_root}/deployments/example/generic-mapping.json",
+    "command": {
+      "*": [
+        "{kit_root}/bin/mock-agent",
+        "--scenario",
+        "{kit_root}/deployments/example/run/scenarios/{scenario}.json",
+        "--name",
+        "{name}",
+        "--tier",
+        "{tier}",
+        "--model",
+        "{model}",
+        "--session-id",
+        "{session_id}",
+        "--transcript-dir",
+        "{log_dir}",
+        "--profile",
+        "{adapter}",
+        "--state-file",
+        "{state_file}",
+        "--report-path",
+        "{report}",
+        "--workdir",
+        "{workdir}",
+        "{resume}"
+      ]
+    },
+    "vars": {
+      "scenario": "ok"
+    }
+  },
+  "policy": {
+    "allowed_providers": [
+      "anthropic",
+      "openai",
+      "google"
+    ],
+    "allowed_models": [
+      "claude-haiku-5-5",
+      "claude-sonnet-5-5",
+      "gpt-6.2-sol",
+      "gemini-4-neon"
+    ],
+    "max_cost_per_run": 5.0,
+    "require_sandbox": true,
+    "require_report": true,
+    "allow_nested_runs": false
+  },
+  "schema_version": 2
+}

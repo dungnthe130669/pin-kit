@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Test shim named `claude`: behaves like the real CLI where it matters (found live 2026-12-07): rejects a non-UUID
+--session-id, writes the transcript under $HOME/<tool dir>/projects/<cwd, non-alphanumerics -> '-'>/<id>.jsonl (NOT in a
+kit-chosen dir), requires --resume for a follow-up. Synthetic content only."""
+import json, os, re, sys, uuid
+a = sys.argv[1:]
+def arg(f):
+    return a[a.index(f) + 1] if f in a else None
+sid = arg("--session-id") or arg("--resume")
+if sid is None or not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", sid):
+    print("Error: Invalid session ID. Must be a valid UUID.", file=sys.stderr); sys.exit(1)
+d = os.path.join(os.path.expanduser("~"), "." + "claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(os.getcwd())))
+os.makedirs(d, exist_ok=True)
+model = arg("--model") or "model-default"
+n = sum(1 for _ in open(os.path.join(d, sid + ".jsonl"))) if os.path.exists(os.path.join(d, sid + ".jsonl")) else 0
+with open(os.path.join(d, sid + ".jsonl"), "a") as f:
+    f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:%02d.000Z" % n, "message": {
+        "id": "msg_%d" % n, "model": model, "content": [{"type": "text", "text": "OK"}],
+        "usage": {"input_tokens": 3, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 5}}}) + "\n")
+print(json.dumps({"type": "result", "subtype": "success"}))

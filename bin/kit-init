@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""kit-init org|team|project --dir D [--template minimal|strict] [--adapter NAME] [--force]
+Scaffold a layered pin-kit config. `org` also writes policy-pack/<template>.json and ci/kit-ci.sh; every scope writes
+README.md if absent. Layer files carry a reserved `_comment` key (dropped by the resolver). Refuses to overwrite a layer file
+without --force. The tier map (`models`) comes from the chosen adapter's declared `tier_models` (default adapter: claude-code; an
+adapter with none gets one neutral unpinned tier); layer files carry schema_version 2. strict = require_sandbox, require_report, secrets_policy deny-on-detect, eval_gate 0.9, allowed_providers
+(example list), max_cost_per_run. Exit: 0 ok, 2 usage / refused."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+import adapters
+import providers
+from core import scaffold
+
+
+def arg(a, f, d=None):
+    return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+
+
+def main(a):
+    if not a or a[0] not in scaffold.SCOPES or not arg(a, "--dir"):
+        print(__doc__, file=sys.stderr); return 2
+    try:
+        an = arg(a, "--adapter", "claude-code")
+        ad = adapters.get(an)
+        w, s = scaffold.write(a[0], arg(a, "--template", "minimal"), arg(a, "--dir"), force="--force" in a,
+                              tier_models=ad.tier_models, adapters=sorted(adapters.registry()) + ["generic-jsonl"],
+                              providers_=list(providers.load()["providers"])[:3], adapter=an)   # trunc-ok: list of provider names
+    except (ValueError, FileExistsError, KeyError) as ex:
+        print("kit-init: %s" % ex, file=sys.stderr); return 2
+    for r in w:
+        print("wrote   " + os.path.join(arg(a, "--dir"), r))
+    for r in s:
+        print("kept    " + os.path.join(arg(a, "--dir"), r) + " (already present)")
+    return 0
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-init")
+sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""kit-eval --config CFG.json --tier T [--cases DIR] [--only id,id] [--out FILE] [--suite NAME] [--dry-run]
+--suite NAME makes --out a gate result file (adds suite/model/pass_rate/finished_at) that `kit-gate` / policy.eval_gate read.
+CFG.json: {"cases_dir": ..., "expect": {tier: model}, "executor_env": "VAR", "dispatcher": "plugin.py", "workdir_root": ...}
+(relative paths resolve against the config file). Plugin defines dispatch(case, workdir, label, tier).
+--workdir-root DIR overrides the config. --dry-run validates the cases and prints the plan; dispatches nothing. Refuses (exit 2) when the executor guard env is set.
+Exit: 0 all pass, 1 a case failed / model mismatch / invalid case, 2 usage or refused."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import importlib.util, json, os, sys, tempfile, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+from core import evalrunner, safety
+
+
+def arg(a, flag, default=None):
+    return a[a.index(flag) + 1] if flag in a and a.index(flag) + 1 < len(a) else default
+
+
+def main(a):
+    if "--config" not in a or "--tier" not in a:
+        print(__doc__, file=sys.stderr); return 2
+    cfgp = os.path.abspath(arg(a, "--config"))
+    cfg = json.load(open(cfgp))
+    base = os.path.dirname(cfgp)
+    rel = lambda p: os.path.expanduser(p) if os.path.isabs(os.path.expanduser(p)) else os.path.join(base, p)
+    tier = arg(a, "--tier")
+    guard = cfg.get("executor_env")
+    if guard and os.environ.get(guard) and "--dry-run" not in a:
+        print("kit-eval: inside an executor (%s set); run from a normal shell, not from inside an executor." % guard, file=sys.stderr); return 2
+    cases = evalrunner.load_cases(arg(a, "--cases") or rel(cfg["cases_dir"]))
+    only = arg(a, "--only")
+    only = only.split(",") if only else None
+    bad = {c.get("id", "?"): e for c in cases for e in [evalrunner.validate_case(c)] if e}
+    if bad:
+        for k, e in bad.items():
+            print("invalid case %s: %s" % (k, "; ".join(e)), file=sys.stderr)
+        return 1
+    if "--dry-run" in a:
+        for c in cases:
+            if not only or c["id"] in only:
+                print("%-24s %d fixtures, %d checks" % (c["id"], len(c["fixtures"]), len(c["checks"])))
+        print("dry-run: %d cases valid, nothing dispatched" % len(cases)); return 0
+    spec = importlib.util.spec_from_file_location("kit_eval_dispatcher", rel(cfg["dispatcher"]))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    root = os.path.join(arg(a, "--workdir-root") or rel(cfg.get("workdir_root", tempfile.gettempdir())), "%s-%s" % (tier, stamp))
+    R = evalrunner.run_all(cases, tier, root, m.dispatch, cfg.get("expect"), stamp, only)
+    for o in R["cases"]:
+        print("%-24s %-5s %s" % (o["id"], "PASS" if o["pass"] else "FAIL",
+              "; ".join(c["what"] for c in o["checks"] if not c["ok"])))
+    print("%d/%d PASS tier=%s models_seen=%s" % (R["passed"], R["total"], tier, R["models_seen"]))
+    if R["model_mismatch"]:
+        print("MODEL MISMATCH vs expected %s" % cfg["expect"][tier], file=sys.stderr)
+    out = arg(a, "--out")
+    if out:
+        if arg(a, "--suite"):
+            from core import gate
+            R = gate.from_eval_run(R, arg(a, "--suite"))
+        safety.write_json_atomic(out, R, indent=1)
+    return 0 if R["passed"] == R["total"] and not R["model_mismatch"] else 1
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-eval")
+sys.exit(main(sys.argv[1:]))

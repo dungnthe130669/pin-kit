@@ -1,0 +1,183 @@
+{
+ "info": {
+  "id": "ses_synth",
+  "title": "synthetic"
+ },
+ "messages": [
+  {
+   "type": "user",
+   "id": "msg_1",
+   "time": {
+    "created": 1767225600000
+   }
+  },
+  {
+   "type": "assistant",
+   "id": "msg_2",
+   "agent": "build",
+   "model": {
+    "id": "model-oc-a",
+    "providerID": "provA"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "SECRET-TEXT"
+    },
+    {
+     "type": "tool",
+     "id": "call_1",
+     "name": "bash",
+     "state": {
+      "status": "completed",
+      "input": {
+       "command": "ls"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "SECRET-OUTPUT"
+       }
+      ]
+     },
+     "time": {
+      "created": 1767225601000,
+      "completed": 1767225601500
+     }
+    },
+    {
+     "type": "tool",
+     "id": "call_2",
+     "name": "edit",
+     "state": {
+      "status": "error",
+      "input": {
+       "file": "a.txt",
+       "patch": "SECRET-PATCH"
+      },
+      "error": {
+       "type": "unknown",
+       "message": "boom"
+      }
+     },
+     "time": {
+      "created": 1767225602000,
+      "completed": 1767225602500
+     }
+    },
+    {
+     "type": "tool",
+     "id": "call_3",
+     "name": "edit",
+     "state": {
+      "status": "error",
+      "input": {
+       "file": "a.txt",
+       "patch": "SECRET-PATCH"
+      },
+      "error": {
+       "type": "unknown",
+       "message": "boom"
+      }
+     },
+     "time": {
+      "created": 1767225604000,
+      "completed": 1767225604500
+     }
+    }
+   ],
+   "tokens": {
+    "input": 100,
+    "output": 20,
+    "reasoning": 5,
+    "cache": {
+     "read": 300,
+     "write": 40
+    }
+   },
+   "cost": 0.01,
+   "finish": "tool-calls",
+   "time": {
+    "created": 1767225600500,
+    "completed": 1767225605000
+   }
+  },
+  {
+   "type": "compaction",
+   "status": "completed",
+   "id": "msg_3",
+   "reason": "auto",
+   "summary": "s",
+   "tokens": {
+    "input": 1,
+    "output": 1,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   },
+   "time": {
+    "created": 1767225606000
+   }
+  },
+  {
+   "type": "assistant",
+   "id": "msg_4",
+   "agent": "build",
+   "model": {
+    "id": "model-oc-b",
+    "providerID": "provB"
+   },
+   "content": [
+    {
+     "type": "tool",
+     "id": "call_4",
+     "name": "read",
+     "state": {
+      "status": "completed",
+      "input": {
+       "path": "x"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "SECRET-OUTPUT"
+       }
+      ]
+     },
+     "time": {
+      "created": 1767225607000,
+      "completed": 1767225607500
+     }
+    }
+   ],
+   "tokens": {
+    "input": 50,
+    "output": 10,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   },
+   "time": {
+    "created": 1767225606500,
+    "completed": 1767225609000
+   }
+  },
+  {
+   "type": "assistant",
+   "id": "msg_5",
+   "agent": "build",
+   "model": {
+    "id": "model-oc-b",
+    "providerID": "provB"
+   },
+   "content": [],
+   "time": {
+    "created": 1767225609500
+   }
+  }
+ ]
+}

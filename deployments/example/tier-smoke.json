@@ -1,0 +1,34 @@
+{
+  "expect": {
+    "haiku": "model-h",
+    "sonnet": "model-s",
+    "opus": "model-o"
+  },
+  "tool": "../../bin/mock-agent",
+  "tool_source": null,
+  "dispatch_cmd": [
+    "{tool}",
+    "--scenario",
+    "{scenario}",
+    "--name",
+    "{name}",
+    "--tier",
+    "{tier}",
+    "--session-id",
+    "{uuid}",
+    "--state-file",
+    "{state_dir}/{name}.json",
+    "--transcript-dir",
+    "{projects_dir}"
+  ],
+  "tier_env": "KIT_TIER",
+  "executor_env": "KIT_EXECUTOR",
+  "state_dir": "../state/smoke",
+  "projects_dir": "../state/smoke/transcripts",
+  "cwd": "../state/smoke/cwd",
+  "brief": "Reply with the single word OK.",
+  "name_prefix": "tiersmoke",
+  "vars": {
+    "scenario": "mock/all-pass.json"
+  }
+}

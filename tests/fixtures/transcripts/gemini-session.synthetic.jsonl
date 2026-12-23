@@ -1,0 +1,7 @@
+{"sessionId":"aaaaaaaa-1111-2222-3333-444444444444","projectHash":"synthetichash","startTime":"2026-01-01T00:00:00.000Z","lastUpdated":"2026-01-01T00:00:00.000Z","kind":"main"}
+{"id":"m1","timestamp":"2026-01-01T00:00:01.000Z","type":"user","content":[{"text":"synthetic task"}]}
+{"id":"m2","timestamp":"2026-01-01T00:00:03.000Z","type":"gemini","content":"","model":"model-gemini-a","tokens":{"input":900,"output":40,"cached":500,"thoughts":20,"tool":0,"total":960},"toolCalls":[{"id":"tc1","name":"read_file","args":{"file_path":"a.txt"},"result":[{"functionResponse":{"id":"tc1"}}],"status":"success","timestamp":"2026-01-01T00:00:04.000Z"},{"id":"tc2","name":"run_shell_command","args":{"command":"false"},"result":null,"status":"error","timestamp":"2026-01-01T00:00:05.000Z"}]}
+{"$patch":{"id":"m2","toolCalls":[{"id":"tc1","result":"patched"}]}}
+{"id":"m3","timestamp":"2026-01-01T00:00:06.000Z","type":"gemini","content":"","model":"model-gemini-a","tokens":{"input":950,"output":10,"cached":900,"thoughts":0,"tool":0,"total":960}}
+{"id":"m3","timestamp":"2026-01-01T00:00:06.500Z","type":"gemini","content":"done","model":"model-gemini-a","tokens":{"input":950,"output":12,"cached":900,"thoughts":0,"tool":0,"total":962}}
+{"id":"m4","timestamp":"2026-01-01T00:00:07.000Z","type":"info","content":"note"}

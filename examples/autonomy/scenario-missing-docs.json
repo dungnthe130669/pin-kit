@@ -1,0 +1,9 @@
+{
+  "name": "autonomy-missing-docs",
+  "model": "mock-model",
+  "mode": "ok",
+  "default": [
+    {"write": "out/summary.json", "content": "{\"claims\": [{\"text\": \"the retry limit is 3\", \"evidence_ids\": [\"ev-config-1\"]}, {\"text\": \"the limit was probably raised last quarter\", \"evidence_ids\": [], \"unverified\": true}]}"},
+    {"print": "role run finished"}
+  ]
+}

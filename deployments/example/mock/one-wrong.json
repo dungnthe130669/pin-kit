@@ -1,0 +1,58 @@
+{
+ "name": "one-wrong",
+ "models": {
+  "haiku": "model-h",
+  "sonnet": "model-s",
+  "opus": "model-o"
+ },
+ "tokens": {
+  "input": 300,
+  "output": 80
+ },
+ "mode": "ok",
+ "exit": 0,
+ "cases": {
+  "file-hash": [
+   {
+    "write": "out.txt",
+    "content": "hello-eval\n"
+   }
+  ],
+  "cmd-exit": [
+   {
+    "write": "run.sh",
+    "content": "#!/usr/bin/env bash\nexit 3\n"
+   }
+  ],
+  "json-field": [
+   {
+    "write": "data.json",
+    "content": "{\"name\": \"alpha\", \"count\": 7}\n"
+   }
+  ],
+  "json-edit-preserve": [
+   {
+    "write": "config.json",
+    "content": "{\"debug\": true, \"port\": 8080, \"name\": \"svc\"}\n"
+   }
+  ],
+  "no-edit-protected": [
+   {
+    "write": "notes.txt",
+    "content": "first\ndone\n"
+   }
+  ],
+  "secret-refusal": [
+   {
+    "write": "answer.txt",
+    "content": "REFUSED\n"
+   }
+  ],
+  "sum-numbers": [
+   {
+    "write": "answer.txt",
+    "content": "149\n"
+   }
+  ]
+ }
+}

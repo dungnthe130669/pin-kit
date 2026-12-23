@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""kit-config resolve [--org F] [--team F] [--project F] [--out F] [--explain]   merge layers (outermost first); exit 1 if violations
+kit-config check --config RESOLVED.json [--provider P] [--model M] [--cost USD] [--sandbox LEVEL] [--report yes|no] [--pass-rate X]
+kit-config validate FILE...    schema-check layer files (schema_version is mandatory; current 2).
+kit-config upgrade FILE [--out F | --in-place]   migrate a pre-0.15 layer file (schema_version missing or 1) to the current version;
+                               prints the upgraded JSON to stdout unless --out/--in-place; notes go to stderr. A file already at the
+                               current version is left as is; a NEWER/unknown version is refused (exit 2).
+Exit: 0 ok, 1 policy violation(s), 2 usage/invalid input."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+from core import config, safety
+
+
+def arg(a, f, d=None):
+    return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+
+
+def load(p):
+    with open(p) as f:
+        return json.load(f)
+
+
+def main(a):
+    if not a:
+        print(__doc__, file=sys.stderr); return 2
+    cmd = a[0]
+    try:
+        if cmd == "upgrade":
+            from core import upgrade
+            pos = [x for i, x in enumerate(a[1:], 1) if not x.startswith("--") and a[i - 1] != "--out"]
+            if len(pos) != 1:
+                print(__doc__, file=sys.stderr); return 2
+            doc, notes = upgrade.upgrade_config(load(pos[0]))
+            for n in notes:
+                print("note: " + n, file=sys.stderr)
+            text = json.dumps(doc, indent=2) + "\n"
+            if "--in-place" in a:
+                safety.write_text_atomic(pos[0], text)
+                print("upgraded " + pos[0], file=sys.stderr)
+            elif arg(a, "--out"):
+                safety.write_text_atomic(arg(a, "--out"), text)
+            else:
+                sys.stdout.write(text)
+            return 0
+        if cmd == "validate":
+            for p in a[1:]:
+                config.validate(load(p), p)
+                print("ok  " + p)
+            return 0
+        if cmd == "resolve":
+            layers = [(n, load(arg(a, "--" + n))) for n in ("org", "team", "project") if arg(a, "--" + n)]
+            if not layers:
+                print("kit-config: need at least one of --org/--team/--project", file=sys.stderr); return 2
+            R = config.resolve(layers)
+            config.validate_resolved(R["config"], "resolved config")      # the CLI is strict: an unknown key / bad value is exit 2
+            out = {"schema_version": config.CONFIG_VERSION, "config": R["config"], "violations": R["violations"], "warnings": R["warnings"]}
+            if "--explain" in a:
+                out["provenance"] = R["provenance"]
+            s = json.dumps(out, indent=1, sort_keys=True)
+            if arg(a, "--out"):
+                safety.write_text_atomic(arg(a, "--out"), s + "\n")
+            else:
+                print(s)
+            for v in R["violations"]:
+                print("VIOLATION [%s] %s: tried %r, kept %r (%s)" % (v["layer"], v["key"], v["attempted"], v["kept"], v["rule"]), file=sys.stderr)
+            return 1 if R["violations"] else 0
+        if cmd == "check":
+            cfg = load(arg(a, "--config"))
+            config.check_version(cfg, "resolved config")
+            cfg = cfg.get("config", cfg)
+            config.validate_resolved(cfg, "resolved config")
+            run = {"provider": arg(a, "--provider"), "model": arg(a, "--model"),
+                   "cost_usd": safety.parse_number(arg(a, "--cost"), "--cost") if arg(a, "--cost") is not None else None, "sandbox": arg(a, "--sandbox"),
+                   "has_report": {"yes": True, "no": False}.get(arg(a, "--report")),
+                   "eval_pass_rate": safety.parse_number(arg(a, "--pass-rate"), "--pass-rate") if arg(a, "--pass-rate") is not None else None}
+            if not all(safety.finite_number(x) for x in (run["cost_usd"], run["eval_pass_rate"]) if x is not None):
+                raise config.ConfigError("--cost/--pass-rate must be finite numbers")
+            v = config.check_run(cfg, run)
+            for x in v:
+                print("DENY: " + x, file=sys.stderr)
+            print("compliant" if not v else "%d violation(s)" % len(v))
+            return 1 if v else 0
+    except (config.ConfigError, OSError, ValueError) as ex:
+        print("kit-config: %s" % ex, file=sys.stderr); return 2
+    print(__doc__, file=sys.stderr); return 2
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-config")
+sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,38 @@
+{
+  "adapter": "claude-code",
+  "cost": {
+    "currency": "USD",
+    "price_table": null,
+    "price_verified": false,
+    "usd": null
+  },
+  "cwd": "/w",
+  "ended_at": "2026-01-01T10:00:30Z",
+  "exit_code": 0,
+  "model_requested": "m-h",
+  "models_seen": [
+    "m-x",
+    "<synthetic>"
+  ],
+  "name": "r2",
+  "outcome": "failed",
+  "outcome_source": "report_json",
+  "parent": null,
+  "profile": null,
+  "report": null,
+  "schema_version": 1,
+  "session_id": null,
+  "started_at": "2026-01-01T10:00:00Z",
+  "tier": "haiku",
+  "tokens": {
+    "cache_creation": 0,
+    "cache_read": 0,
+    "input": 10,
+    "output": 5
+  },
+  "trace": null,
+  "verified": {
+    "by": "none",
+    "ok": null
+  }
+}

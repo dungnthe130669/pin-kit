@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""kit-shadow replay --transcripts DIR [--transcripts DIR ...] --out FILE.json [--profiles read,code,po,all]
+                     [--classification-only | --no-classification-only] [--max-files 2000] [--max-calls 200000] [--max-seconds 600]
+                     [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--fsync | --no-fsync] [--extra-read-root PATTERN ...] [--progress-every 500]
+Offline shadow replay of the autonomy gate over Claude Code transcripts (docs/autonomy/SHADOW-MEASURE.md). Read-only on the transcripts;
+all state in one temp dir removed at exit; the output is aggregate counts over closed label sets only (no text, paths, ids, server names).
+--since/--until: inclusive UTC dates of the line timestamps (per call; lines without a timestamp are excluded and counted when a filter is given).
+--no-fsync (default) skips the durability syscalls on the throwaway temp log (speed only); --progress-every N prints counts to stderr (0 = none).
+--out must NOT be inside an input dir or any work tree of the kit repo (real-data output belongs outside the kit repo).
+--extra-read-root: absolute path pattern (fnmatch `*`), repeatable; adds read roots for the `fixed_sample` mode of read_cause_by_roots_mode; the text is never printed.
+exit 0: document written (complete true or false); 2: usage error, unreadable DIR, refused --out; 1: internal error (nothing written)."""
+import os
+import sys
+
+if sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+import argparse
+
+from core import argv as _argv
+
+_argv.enforce("kit-shadow")
+
+from core import safety, shadow_replay as sr
+
+
+def usage(msg):
+    sys.stderr.write("kit-shadow: %s (see --help)\n" % msg)
+    raise SystemExit(2)
+
+
+class _P(argparse.ArgumentParser):
+    def error(self, msg):                      # argparse text may echo an argument value: never print it
+        usage("invalid command line")
+
+
+def main(argv):
+    if argv[:1] != ["replay"]:  # trunc-ok: argv list, not text
+        usage("the subcommand must be: replay")
+    ap = _P(prog="kit-shadow", add_help=False)
+    sub = ap.add_subparsers(dest="cmd")
+    r = sub.add_parser("replay", add_help=False)
+    r.add_argument("--transcripts", action="append", required=True)
+    r.add_argument("--out", required=True)
+    r.add_argument("--profiles", default="read,code,po,all")
+    r.add_argument("--classification-only", dest="classification_only", action="store_true", default=True)
+    r.add_argument("--no-classification-only", dest="classification_only", action="store_false")
+    r.add_argument("--max-files", default="2000")
+    r.add_argument("--max-calls", default="200000")
+    r.add_argument("--max-seconds", default="600")
+    r.add_argument("--since")
+    r.add_argument("--until")
+    r.add_argument("--fsync", dest="fsync", action="store_true", default=False)
+    r.add_argument("--no-fsync", dest="fsync", action="store_false")
+    r.add_argument("--progress-every", default="500")
+    r.add_argument("--extra-read-root", action="append", default=[])
+    a = ap.parse_args(argv)
+    try:
+        mf = safety.parse_int(a.max_files, "--max-files", positive=True)
+        mc = safety.parse_int(a.max_calls, "--max-calls", positive=True)
+        ms = safety.parse_number(a.max_seconds, "--max-seconds")
+        pe = safety.parse_int(a.progress_every, "--progress-every")
+    except (ValueError, SystemExit) as e:
+        usage(str(e))
+    try:
+        since = sr.parse_date(a.since) if a.since is not None else None
+        until = sr.parse_date(a.until) if a.until is not None else None
+    except ValueError:
+        usage("--since/--until must be a date YYYY-MM-DD")
+    if since and until and since > until:
+        usage("--since is after --until")
+    profs = tuple(x for x in a.profiles.split(",") if x)
+    if not profs or any(p not in sr.PROFILES for p in profs):
+        usage("--profiles must be a comma list of %s" % ",".join(sr.PROFILES))
+    for d in a.transcripts:
+        if not os.path.isdir(d) or not os.access(d, os.R_OK | os.X_OK):
+            usage("--transcripts directory is not readable")
+    try:
+        extra = sr.check_extra_roots(a.extra_read_root)
+    except ValueError as e:
+        usage(str(e))
+    why = sr.out_refusal(a.out, a.transcripts)
+    if why:
+        usage(why)
+    doc = sr.replay(a.transcripts, profs, mf, mc, ms, agent_config_dir=".claude", classification_only=a.classification_only,
+                    since=since, until=until, fsync=a.fsync, progress_every=pe, extra_read_roots=extra)
+    safety.write_json_atomic(a.out, doc, indent=1, sort_keys=False)
+    c = doc["corpus"]
+    print("kit-shadow: complete=%s files=%d sessions=%d tool_calls=%d subagent_calls=%d human_turns=%d" % (
+        str(doc["complete"]).lower(), c["files_read"], c["sessions"], c["tool_calls"], c["subagent_calls"], c["human_turns"]))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except SystemExit:
+        raise
+    except BaseException as e:  # noqa: BLE001
+        sys.stderr.write("kit-shadow: internal error (%s)\n" % type(e).__name__)
+        sys.exit(1)

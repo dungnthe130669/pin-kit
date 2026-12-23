@@ -1,0 +1,269 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "autonomy capability registry + stop-list (core/data/capabilities.json); tools/aliases/exec_profiles are an envelope here, core/autonomy_policy.registry_errors is authoritative",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "capabilities",
+    "tools",
+    "aliases",
+    "confinement"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "_comment": {
+      "type": "string"
+    },
+    "capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "reversible",
+          "outward",
+          "data_scopes",
+          "deny_class"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*(?!\\n)$"
+          },
+          "reversible": {
+            "type": "boolean"
+          },
+          "outward": {
+            "type": "boolean"
+          },
+          "data_scopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*(?!\\n)$"
+            }
+          },
+          "deny_class": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^rule\\.[a-z_]+(?!\\n)$"
+          }
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "title": "envelope only: entries are checked by autonomy_policy.registry_errors"
+    },
+    "aliases": {
+      "type": "object",
+      "title": "envelope only: entries are checked by autonomy_policy.registry_errors"
+    },
+    "confinement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "roots",
+        "outside_capability",
+        "protected_capability",
+        "credentials_capability",
+        "protected",
+        "credentials"
+      ],
+      "properties": {
+        "roots": {
+          "type": "object",
+          "title": "envelope only: root names are checked by registry_errors"
+        },
+        "outside_capability": {
+          "type": "object",
+          "title": "envelope only"
+        },
+        "protected_capability": {
+          "type": "string"
+        },
+        "credentials_capability": {
+          "type": "string"
+        },
+        "protected": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "root",
+              "match"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "root": {
+                "type": "string",
+                "enum": [
+                  "kit",
+                  "workdir",
+                  "log",
+                  "checkpoint",
+                  "agent_config",
+                  "evidence"
+                ]
+              },
+              "match": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "credentials": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path_patterns",
+            "content_patterns",
+            "content_scan_max_bytes",
+            "search_max_files",
+            "safe_types",
+            "sensitive_keys",
+            "name_rule_extensions",
+            "kv_code_extensions",
+            "local_safe_types"
+          ],
+          "properties": {
+            "path_patterns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "content_patterns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "content_scan_max_bytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "search_max_files": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "safe_types": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "safe_extensions",
+                "safe_names"
+              ],
+              "properties": {
+                "safe_extensions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+(?!\\n)$"
+                  }
+                },
+                "safe_names": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]*(?!\\n)$"
+                  }
+                }
+              }
+            },
+            "sensitive_keys": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+(_[a-z0-9]+)*(?!\\n)$"
+              }
+            },
+            "name_rule_extensions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+(?!\\n)$"
+              }
+            },
+            "kv_code_extensions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+(?!\\n)$"
+              }
+            },
+            "local_safe_types": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "file",
+                "forbidden_extensions",
+                "forbidden_repo_wide",
+                "allowed_extensions",
+                "allowed_bare_names"
+              ],
+              "properties": {
+                "file": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]*(?!\\n)$"
+                },
+                "forbidden_extensions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+(?!\\n)$"
+                  }
+                },
+                "allowed_extensions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+(?!\\n)$"
+                  }
+                },
+                "allowed_bare_names": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]*(?!\\n)$"
+                  }
+                },
+                "forbidden_repo_wide": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]+(?!\\n)$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "exec_profiles": {
+      "type": "object",
+      "title": "envelope only: entries are checked by autonomy_policy._profile_errors"
+    },
+    "git_config_allowlist": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object"
+      },
+      "description": "S1c3 exact-value allowlist for code-bearing git config (docs/autonomy/GITDIR-DECISIONS.md S1c3); envelope only, gitdir.allowlist_errors is authoritative"
+    }
+  }
+}

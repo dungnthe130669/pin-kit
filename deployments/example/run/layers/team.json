@@ -1,0 +1,7 @@
+{
+  "layer": "team",
+  "policy": {
+    "max_cost_per_run": 2.0
+  },
+  "schema_version": 2
+}

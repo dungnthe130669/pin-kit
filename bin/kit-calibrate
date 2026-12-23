@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""kit-calibrate --records DIR [--traces DIR] [--prices FILE.json] --out FILE.json   aggregate calibration profile (distributions only).
+Traces are the output of `kit-trace --dir`, joined to records by session_id."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+from core import calibrate, records_kpi, safety
+
+
+def arg(a, f, d=None):
+    return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+
+
+def main(a):
+    if not (arg(a, "--records") and arg(a, "--out")):
+        print(__doc__, file=sys.stderr); return 2
+    recs, _ = records_kpi.load_records(arg(a, "--records"))
+    if not recs:                                          # X02: a profile of nothing is a trap for kit-sim; refuse it here
+        print("kit-calibrate: no readable run records in %s; refusing to write an empty profile" % safety.safe_text(arg(a, "--records"), 200), file=sys.stderr); return 2
+    safety.write_json_atomic(arg(a, "--out"), calibrate.build(recs, arg(a, "--traces"), prices=json.load(open(arg(a, "--prices"))) if arg(a, "--prices") else None), indent=1)
+    print("kit-calibrate: profile from %d records" % len(recs))
+    return 0
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-calibrate")
+sys.exit(main(sys.argv[1:]))

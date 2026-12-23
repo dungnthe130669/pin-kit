@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""kit-sim --out DIR [--seed N] [--n N] [--days N] [--scenario FILE.json] [--calibration PROFILE.json]
+Writes N SYNTHETIC schema-valid run records (DIR/runs) + report files (DIR/reports); deterministic per seed.
+Scenario JSON keys (all optional, see core/sim.py DEFAULT): name, start, tier_mix, models, outcome_mix, duration,
+tokens, failure_modes {missing_report, model_mismatch, crashed, truncated}."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+from core import sim, safety
+
+
+def arg(a, f, d=None):
+    return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+
+
+def main(a):
+    if "--out" not in a:
+        print(__doc__, file=sys.stderr); return 2
+    try:
+        return _main(a)
+    except (safety.NumberError, ValueError, OSError) as ex:
+        print("kit-sim: %s" % safety.safe_text(str(ex), 300), file=sys.stderr); return 2
+
+
+def _main(a):
+    sc = sim.load_scenario(arg(a, "--scenario"))
+    if arg(a, "--calibration"):
+        sc = sim.apply_calibration(sc, json.load(open(arg(a, "--calibration"))))
+    items = sim.generate(sc, safety.parse_int(arg(a, "--seed", "1"), "--seed"), safety.parse_int(arg(a, "--n", "100"), "--n", maximum=10**7),
+                        safety.parse_int(arg(a, "--days", "7"), "--days", positive=True, maximum=36500))
+    runs = sim.write(items, arg(a, "--out"))
+    print("kit-sim: wrote %d synthetic records to %s (scenario=%s)" % (len(items), runs, sc["name"]))
+    return 0
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-sim")
+sys.exit(main(sys.argv[1:]))

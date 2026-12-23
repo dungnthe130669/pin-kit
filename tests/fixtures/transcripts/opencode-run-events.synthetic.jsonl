@@ -1,0 +1,8 @@
+{"type": "step_start", "timestamp": 1767225600000, "sessionID": "ses_s", "part": {"type": "step-start"}}
+{"type": "tool_use", "timestamp": 1767225601000, "sessionID": "ses_s", "part": {"type": "tool", "id": "c1", "tool": "bash", "state": {"status": "completed", "input": {"command": "ls"}, "output": "SECRET-OUTPUT"}}}
+{"type": "step_finish", "timestamp": 1767225602000, "sessionID": "ses_s", "part": {"type": "step-finish", "reason": "tool-calls", "cost": 0.02, "tokens": {"input": 10, "output": 4, "reasoning": 1, "cache": {"read": 30, "write": 0}}}}
+not json {
+{"type": "tool_use", "timestamp": 1767225603000, "sessionID": "ses_s", "part": {"type": "tool", "id": "c2", "tool": "edit", "state": {"status": "error", "input": {"f": "a"}, "error": "nope"}}}
+{"type": "text", "timestamp": 1767225603500, "sessionID": "ses_s", "part": {"type": "text", "text": "SECRET-TEXT"}}
+{"type": "step_finish", "timestamp": 1767225604000, "sessionID": "ses_s", "part": {"type": "step-finish", "reason": "stop", "cost": 0.01, "tokens": {"input": 5, "output": 2, "reasoning": 0, "cache": {"read": 40, "write": 8}}}}
+{"type": "error", "timestamp": 1767225605000, "sessionID": "ses_s", "error": {"type": "unknown", "message": "x"}}

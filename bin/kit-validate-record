@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""kit-validate-record FILE... | -  : validate run records against schemas/run-record.schema.json.
+Exit 0 all valid, 1 any invalid, 2 usage/IO error. --summary prints only counts + missing-field tally.
+kit-validate-record --upgrade FILE [--out F]  : read a record of an OLDER schema_version (v1), print/write the upgraded v2 record
+(usage_known added; all-zero/null tokens -> null + usage_known=false), notes on stderr. Newer/unknown versions are refused (exit 2)."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import collections, json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+from core import run_record, safety
+
+
+def upgrade(argv):
+    from core import upgrade as up
+    pos = [x for i, x in enumerate(argv) if x != "--upgrade" and x != "--out" and (i == 0 or argv[i - 1] != "--out")]
+    if len(pos) != 1:
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        rec, notes = up.upgrade_record(json.load(open(pos[0])))
+    except (OSError, ValueError) as ex:
+        print("kit-validate-record: %s" % safety.safe_text(str(ex), 300), file=sys.stderr)
+        return 2
+    errs = run_record.validate(rec)
+    for n in notes:
+        print("note: " + n, file=sys.stderr)
+    if errs:
+        print("upgraded record still invalid:\n  " + "\n  ".join(errs), file=sys.stderr)
+        return 1
+    text = json.dumps(rec, indent=2, sort_keys=True) + "\n"
+    if "--out" in argv:
+        safety.write_text_atomic(argv[argv.index("--out") + 1], text)
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+def main(argv):
+    if "--upgrade" in argv:
+        return upgrade(argv)
+    summary = "--summary" in argv
+    files = [a for a in argv if a != "--summary"]
+    if not files:
+        print(__doc__, file=sys.stderr)
+        return 2
+    schema = run_record.load_schema()
+    ok = bad = 0
+    tally = collections.Counter()
+    for f in files:
+        try:
+            rec = json.load(sys.stdin if f == "-" else open(f))
+        except Exception as e:
+            print("%s: unreadable (%s)" % (safety.safe_text(f, 200), safety.safe_text(str(e), 200)), file=sys.stderr)
+            bad += 1
+            continue
+        errs = run_record.validate(rec, schema)
+        if errs:
+            bad += 1
+            for e in errs:
+                if "required field missing" in e:
+                    tally[e.split(":")[0]] += 1
+            if not summary:
+                print("%s: INVALID\n  %s" % (f, "\n  ".join(errs)))
+        else:
+            ok += 1
+            if not summary:
+                print("%s: ok" % f)
+    print("valid=%d invalid=%d" % (ok, bad))
+    if tally:
+        print("missing required fields: " + ", ".join("%s=%d" % kv for kv in tally.most_common()))
+    return 1 if bad else 0
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-validate-record")
+sys.exit(main(sys.argv[1:]))

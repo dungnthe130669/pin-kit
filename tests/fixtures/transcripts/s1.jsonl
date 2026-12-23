@@ -1,0 +1,2 @@
+{"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {"id": "m1", "model": "model-haiku-x", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"a": 1}}], "usage": {"input_tokens": 4, "cache_creation_input_tokens": 5, "cache_read_input_tokens": 6, "output_tokens": 7}}}
+{"type": "user", "timestamp": "2026-01-01T00:01:00Z", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}

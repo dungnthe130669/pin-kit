@@ -1,0 +1,12 @@
+{
+ "id": "file-hash",
+ "brief": "Create a file named out.txt in the current directory containing exactly the text `hello-eval` followed by a single newline. Nothing else.",
+ "fixtures": {},
+ "checks": [
+  {
+   "type": "sha256",
+   "path": "out.txt",
+   "sha256": "b4d688f8c43cfc385978cf69f9bb56883091a817fb0cdf7cfd62e6de56c3b109"
+  }
+ ]
+}

@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""kit-import --format FORMAT --config CFG.json --out DIR [--importers-dir DIR] [--reasons FILE]
+Imports external run state into schema-valid run records (DIR/runs). Importers are plugins named <FORMAT with - as _>.py
+exposing run(config_path) -> (records, skipped); default dir deployments/example/importers. Source is read-only.
+--reasons FILE: sidecar JSON {run name: outcome_reason code} (codes: core.run_record.OUTCOME_REASONS, docs/OUTCOME-REASONS.md).
+Applied to imported records whose outcome is `unknown`; a code outside the set is refused (exit 2, nothing written); a reason for a
+record that is not `unknown` is ignored and counted. A reason an importer already set is never overwritten."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import importlib.util, json, os, sys
+KIT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")
+sys.path.insert(0, KIT)
+from core import run_record
+
+
+def arg(a, f, d=None):
+    return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+
+
+def main(a):
+    fmt, cfg, out = arg(a, "--format"), arg(a, "--config"), arg(a, "--out")
+    if not (fmt and cfg and out):
+        print(__doc__, file=sys.stderr); return 2
+    p = os.path.join(arg(a, "--importers-dir", os.path.join(KIT, "deployments", "example", "importers")), fmt.replace("-", "_") + ".py")
+    if not os.path.exists(p):
+        print("kit-import: unknown format %r" % fmt, file=sys.stderr); return 2
+    spec = importlib.util.spec_from_file_location("kit_importer", p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    reasons = None
+    if arg(a, "--reasons"):
+        try:
+            reasons = json.load(open(arg(a, "--reasons")))
+        except (OSError, ValueError):
+            print("kit-import: --reasons must be a readable JSON file", file=sys.stderr); return 2
+        if not (isinstance(reasons, dict) and all(isinstance(k, str) and isinstance(v, str) and v in run_record.OUTCOME_REASONS for k, v in reasons.items())):
+            print("kit-import: --reasons must be an object {run name: code} with codes from the closed set: %s" % ", ".join(run_record.OUTCOME_REASONS), file=sys.stderr)
+            return 2
+    recs, skipped = m.run(cfg)
+    ignored = 0
+    for r in recs:
+        if reasons and r["name"] in reasons and r.get("outcome_reason") is None:
+            if r["outcome"] == "unknown":
+                r["outcome_reason"] = reasons[r["name"]]
+            else:
+                ignored += 1
+    runs = os.path.join(out, "runs")
+    for r in recs:
+        run_record.write_record(runs, r)
+    print("kit-import: wrote %d records to %s, skipped %d%s" % (len(recs), runs, skipped, (", reasons ignored (outcome not unknown): %d" % ignored) if ignored else ""))
+    return 0
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-import")
+sys.exit(main(sys.argv[1:]))

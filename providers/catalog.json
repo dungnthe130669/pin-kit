@@ -1,0 +1,394 @@
+{
+ "schema_version": 1,
+ "unit": "USD per 1M tokens, standard (non-batch, non-priority) list price; tokens split into input (uncached), cache_read, cache_creation (write), output",
+ "retrieved": "2026-12-07",
+ "providers": {
+  "anthropic": {
+   "api_style": "anthropic-messages",
+   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "retrieved": "2026-12-07",
+   "price_verified": true,
+   "models": {
+    "claude-fable-5-2": {
+     "input": 8,
+     "output": 40,
+     "cache_read": 0.2,
+     "cache_write_5m": 10,
+     "cache_write_1h": 16
+    },
+    "claude-opus-5-5": {
+     "input": 4,
+     "output": 20,
+     "cache_read": 0.2,
+     "cache_write_5m": 5,
+     "cache_write_1h": 8
+    },
+    "claude-sonnet-5-5": {
+     "input": 2,
+     "output": 10,
+     "cache_read": 0.1,
+     "cache_write_5m": 2.5,
+     "cache_write_1h": 4
+    },
+    "claude-haiku-5-5": {
+     "input": 0.1,
+     "output": 0.5,
+     "cache_read": 0.01,
+     "cache_write_5m": 0.125,
+     "cache_write_1h": 0.2,
+     "long_context": {
+      "threshold_prompt_tokens": 100000,
+      "input": 0.5,
+      "output": 2.5,
+      "cache_read": 0.05,
+      "cache_write_5m": 0.625,
+      "cache_write_1h": 1.0
+     }
+    }
+   },
+   "notes": "Model ids are as listed in this kit's environment and the pricing page's model names; the dated-snapshot id mapping was not re-fetched from the model-id page (UNVERIFIED). Cache TTL unknown -> range 5m..1h write price."
+  },
+  "openai": {
+   "api_style": "openai-responses",
+   "also": [
+    "openai-chat"
+   ],
+   "source_url": "https://developers.openai.com/api/docs/pricing",
+   "retrieved": "2026-12-07",
+   "price_verified": true,
+   "models": {
+    "gpt-6.2-astra": {
+     "input": 8,
+     "output": 40,
+     "cache_read": 0.4,
+     "cache_write_30m": 10,
+     "cache_write_12h": 20
+    },
+    "gpt-6.2-sol": {
+     "input": 2,
+     "output": 10,
+     "cache_read": 0.1,
+     "cache_write_30m": 2.5,
+     "cache_write_12h": 5
+    },
+    "gpt-6-astra": {
+     "input": 10,
+     "output": 50,
+     "cache_read": 1.0,
+     "cache_write_30m": 12.5,
+     "cache_write_12h": 25
+    },
+    "gpt-6.1-sol": {
+     "input": 2,
+     "output": 10,
+     "cache_read": 0.1,
+     "cache_write_30m": 2.5,
+     "cache_write_12h": 5
+    },
+    "gpt-6.1-terra": {
+     "input": null,
+     "output": null,
+     "cache_read": null,
+     "price_verified": false,
+     "notes": "UNVERIFIED: Standard row not visible in fetched page (only Flex row: 0.50/2.50)"
+    },
+    "gpt-6-luna": {
+     "input": null,
+     "output": null,
+     "cache_read": null,
+     "price_verified": false,
+     "notes": "UNVERIFIED: Standard row not visible in fetched page (only Flex row: 0.05/0.25)"
+    }
+   },
+   "notes": "Standard tier only. Fast/Ultrafast/Batch/Flex are separate multipliers/tables and are NOT modelled. Cache write has two TTL prices (30m/12h) -> range."
+  },
+  "google": {
+   "api_style": "gemini",
+   "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+   "retrieved": "2026-12-07",
+   "price_verified": true,
+   "models": {
+    "gemini-4-carbon": {
+     "input": 4,
+     "output": 20,
+     "cache_read": 0.2
+    },
+    "gemini-4-argon": {
+     "input": 4,
+     "output": 20,
+     "cache_read": 0.2
+    },
+    "gemini-4-neon": {
+     "input": 3,
+     "output": 15,
+     "cache_read": 0.15
+    },
+    "gemini-4-hydrogen": {
+     "input": 1.5,
+     "output": 7.5,
+     "cache_read": 0.075
+    },
+    "gemini-3.8-flash": {
+     "input": 0.75,
+     "output": 3.75,
+     "cache_read": 0.075,
+     "schedule": [
+      {
+       "from": "2027-01-01",
+       "input": 1.5,
+       "output": 7.5,
+       "cache_read": 0.15
+      }
+     ]
+    },
+    "gemini-3.6-flash": {
+     "input": 0.75,
+     "output": 3.75,
+     "cache_read": 0.075,
+     "schedule": [
+      {
+       "from": "2027-01-01",
+       "input": 1.5,
+       "output": 7.5,
+       "cache_read": 0.15
+      }
+     ]
+    },
+    "gemini-3.5-flash-lite": {
+     "input": 0.3,
+     "output": 2.5,
+     "cache_read": 0.03
+    },
+    "gemini-3.1-pro-preview": {
+     "input": 2,
+     "output": 12,
+     "cache_read": 0.2,
+     "long_context": {
+      "threshold_prompt_tokens": 200000,
+      "input": 4,
+      "output": 18,
+      "cache_read": 0.4
+     }
+    }
+   },
+   "notes": "Paid-tier Standard. Output price includes thinking tokens. No cache-WRITE price (implicit caching); cache storage/hour price not modelled. Gemini 3.x Flash has a dated price step (schedule)."
+  },
+  "deepseek": {
+   "api_style": "openai-chat",
+   "also": [
+    "anthropic-messages",
+    "openai-responses"
+   ],
+   "source_url": "https://api-docs.deepseek.com/quick_start/pricing",
+   "retrieved": "2026-12-07",
+   "price_verified": true,
+   "models": {
+    "deepseek-flash": {
+     "input": 0.3,
+     "output": 1.2,
+     "cache_read": 0.006,
+     "low_multiplier": 0.5,
+     "notes": "peak price; off-peak is half (low_multiplier)"
+    },
+    "deepseek-v4-pro": {
+     "input": 1.32,
+     "output": 3.96,
+     "cache_read": 0.044,
+     "low_multiplier": 0.5,
+     "notes": "peak price; off-peak is half (low_multiplier)"
+    }
+   },
+   "notes": "Peak hours 01-04 and 06-10 UTC Mon-Fri; range low bound = off-peak."
+  },
+  "alibaba-qwen": {
+   "api_style": "openai-chat",
+   "source_url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+   "retrieved": "2026-12-07",
+   "price_verified": true,
+   "models": {
+    "qwen4-max": {
+     "input": 1.5,
+     "output": 4.5,
+     "cache_read": null,
+     "notes": "International (Singapore), 0<tokens<=1M tier; cache discount rate not stated -> cache_read null (UNVERIFIED)"
+    },
+    "qwen3.8-max": {
+     "input": 2,
+     "output": 6,
+     "cache_read": null,
+     "notes": "International (Singapore); cache discount rate not stated -> cache_read null (UNVERIFIED)"
+    }
+   },
+   "notes": "Only the Singapore/International table was used. Mainland-China prices and tiered input-size prices are not modelled."
+  },
+  "moonshot": {
+   "api_style": "openai-chat",
+   "also": [
+    "anthropic-messages"
+   ],
+   "source_url": "https://platform.moonshot.ai/docs/pricing/chat",
+   "retrieved": "2026-12-07",
+   "price_verified": true,
+   "models": {
+    "kimi-k3.1-pro": {
+     "input": 2,
+     "output": 10,
+     "cache_read": 0.2,
+     "cache_write_5m": 2,
+     "cache_write_1h": 4
+    },
+    "kimi-k3.1-pro-highspeed": {
+     "input": 4,
+     "output": 20,
+     "cache_read": 0.2,
+     "cache_write_5m": 4,
+     "cache_write_1h": 8
+    },
+    "kimi-k3": {
+     "input": 3,
+     "output": 15,
+     "cache_read": 0.3,
+     "cache_write_5m": 3,
+     "cache_write_1h": 6
+    }
+   },
+   "notes": "Read from the page's embedded table data (server-rendered JSON), not visible text."
+  },
+  "zhipu": {
+   "api_style": "openai-chat",
+   "source_url": "https://docs.z.ai/guides/overview/pricing",
+   "retrieved": "2026-12-07",
+   "price_verified": true,
+   "models": {
+    "glm-5.4": {
+     "input": 1.4,
+     "output": 4.4,
+     "cache_read": 0.26
+    },
+    "glm-5.3": {
+     "input": 1.4,
+     "output": 4.4,
+     "cache_read": 0.26
+    },
+    "glm-5.3-flash": {
+     "input": 0.15,
+     "output": 0.5,
+     "cache_read": 0.03
+    },
+    "glm-5.3-flashx": {
+     "input": 0.37,
+     "output": 1.25,
+     "cache_read": 0.075
+    }
+   },
+   "notes": "Cached-input storage is 'limited-time free'; not modelled."
+  },
+  "minimax": {
+   "api_style": "openai-chat",
+   "also": [
+    "anthropic-messages"
+   ],
+   "source_url": "https://platform.minimax.io/docs/guides/pricing-paygo",
+   "retrieved": "2026-12-07",
+   "price_verified": true,
+   "models": {
+    "minimax-m4": {
+     "input": 0.8,
+     "output": 3.1,
+     "cache_read": 0.05
+    },
+    "minimax-m3.1-flash": {
+     "input": 0.15,
+     "output": 0.6,
+     "cache_read": 0.015
+    }
+   },
+   "notes": "Current (non-legacy) table; legacy M3 permanent-50%-off tiers not modelled."
+  },
+  "google-vertex": {
+   "api_style": "gemini",
+   "source_url": "https://cloud.google.com/vertex-ai/generative-ai/pricing",
+   "retrieved": "2026-12-07",
+   "price_verified": true,
+   "models": {
+    "gemini-4-neon": {
+     "input": 3,
+     "output": 15,
+     "cache_read": 0.15,
+     "cache_write_5m": 3.75
+    },
+    "gemini-4-hydrogen": {
+     "input": 1.5,
+     "output": 7.5,
+     "cache_read": 0.075,
+     "cache_write_5m": 1.875
+    },
+    "gemini-4-carbon": {
+     "input": 4,
+     "output": 20,
+     "cache_read": 0.2,
+     "schedule_note": "page: $2/$10 (cache read 0.10) through 2026-11-30, $4/$20 (0.20) from 2026-12-01; table shows cache write N/A"
+    },
+    "gemini-4-argon": {
+     "input": 4,
+     "output": 20,
+     "cache_read": 0.2,
+     "schedule_note": "same as carbon: $2/$10 through 2026-11-30, $4/$20 from 2026-12-01; cache write N/A"
+    }
+   },
+   "notes": "Standard tier, Global endpoint, first (Standard) table of the page flattened to text. Non-global (regional) endpoints are +10% (page: e.g. Neon $3.30/$16.50) and are NOT modelled -> a regional run is under-estimated by 10%. Priority and Batch/Deferred tables not modelled. The page does not state the cache-write TTL; the single write price is stored under the 5m key. Gemini 3.x rows were not mapped (column order of those tables, <=200K vs >200K or Standard vs Priority, not unambiguous in the flattened text) -> not listed (UNVERIFIED)."
+  },
+  "aws-bedrock": {
+   "api_style": "anthropic-messages",
+   "source_url": "https://aws.amazon.com/bedrock/pricing/",
+   "retrieved": "2026-12-07",
+   "price_verified": false,
+   "models": {
+    "claude-sonnet-5-5": {
+     "input": null,
+     "output": null,
+     "cache_read": null,
+     "price_verified": false,
+     "notes": "UNVERIFIED: page is client-rendered: fetched HTML holds template placeholders (priceOf!...) instead of numbers; page does say Sonnet 5.5 cache-read price was halved from 2026-10-07"
+    },
+    "claude-opus-5-5": {
+     "input": null,
+     "output": null,
+     "cache_read": null,
+     "price_verified": false,
+     "notes": "UNVERIFIED: same: placeholders instead of numbers"
+    }
+   },
+   "notes": "Bedrock exposes several API styles (Converse, InvokeModel with each vendor's native body, OpenAI-compatible chat) -> the catalog records the Anthropic-native body for Claude models plus an OpenAI-compatible chat surface (the latter UNVERIFIED here). Prices are per model and region and were unreadable without running the page's JavaScript; no number is given (kit-cost exits 3).",
+   "also": [
+    "openai-chat"
+   ]
+  },
+  "azure-openai": {
+   "api_style": "openai-responses",
+   "also": [
+    "openai-chat"
+   ],
+   "source_url": "https://azure.microsoft.com/en-us/pricing/details/azure-openai/",
+   "retrieved": "2026-12-07",
+   "price_verified": false,
+   "models": {
+    "gpt-6.2-sol": {
+     "input": null,
+     "output": null,
+     "cache_read": null,
+     "price_verified": false,
+     "notes": "UNVERIFIED: price cells render as '$-' in the fetched HTML (filled by JavaScript)"
+    },
+    "gpt-6.2-astra": {
+     "input": null,
+     "output": null,
+     "cache_read": null,
+     "price_verified": false,
+     "notes": "UNVERIFIED: price cells render as '$-' in the fetched HTML (filled by JavaScript)"
+    }
+   },
+   "notes": "Azure OpenAI / Microsoft Foundry. Deployment types (Global, Data Zone, Regional, Priority, Provisioned) have separate prices. The Foundry-models URL returned HTTP 404 on 2026-12-07. Deployment names are user-chosen in Azure, so the model id in a trace may be a deployment name (UNVERIFIED mapping)."
+  }
+ }
+}

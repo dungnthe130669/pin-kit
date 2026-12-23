@@ -1,0 +1,12 @@
+# Template. Every 5 minutes, plus once shortly after boot. (Alternative: run `kit-run recover --loop --interval 60` as a
+# long-lived Type=simple service with Restart=on-failure; both are safe together: they share <state>/.recover.lock.)
+[Unit]
+Description=pin-kit recover, every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

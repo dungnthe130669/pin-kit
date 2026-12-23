@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""kit-cost --provider P [--model M] (--trace FILE | --record FILE | --tokens JSON) [--on YYYY-MM-DD] [--catalog FILE] [--json]
+Cost range (USD) from neutral token buckets using providers/catalog.json. low..high spans cache-TTL write prices,
+off-peak pricing and long-context tier when the input cannot tell. Unpriced/unverified => null + reason (exit 3).
+kit-cost --list [--provider P]    list catalog models + api styles.
+Usage-unknown input (a record/trace with usage_known=false or tokens=null) is REFUSED, never costed as zero: exit 3, usd null, usage_known false.
+Partial usage (some turns without usage; usage_complete=false) is REFUSED too (exit 3) unless --allow-partial, which prints a lower bound flagged partial.
+Exit: 0 ok, 2 usage/unknown model, 3 unpriced, usage unknown or partial."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import json, os, sys, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+import providers
+
+
+def safety_text(msg):
+    from core import safety
+    return safety.safe_text(msg, 400)
+
+
+def arg(a, f, d=None):
+    return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+
+
+def main(a):
+    try:
+        cat = providers.load(arg(a, "--catalog"))
+    except (OSError, ValueError) as ex:
+        print("kit-cost: --catalog refused: %s" % safety_text(str(ex)), file=sys.stderr); return 2
+    prov = arg(a, "--provider")
+    if "--list" in a:
+        for pn, p in cat["providers"].items():
+            if prov and pn != prov:
+                continue
+            print("%s  [%s]  %s  retrieved %s" % (pn, ",".join(providers.api_styles(p)), p["source_url"], p["retrieved"]))
+            for mn, e in p["models"].items():
+                print("   %-26s in=%s out=%s cache_read=%s%s" % (mn, e.get("input"), e.get("output"), e.get("cache_read"),
+                      "" if e.get("input") is not None else "   (UNPRICED)"))
+        return 0
+    model, tokens, turns, unknown, partial, trace, record, multi = arg(a, "--model"), None, None, None, None, None, None, None
+    if arg(a, "--tokens"):
+        try:
+            tokens = json.loads(arg(a, "--tokens"))
+        except (ValueError, RecursionError):
+            print("kit-cost: --tokens must be a JSON object", file=sys.stderr); return 2
+    elif arg(a, "--trace"):
+        from core import upgrade
+        try:
+            t = trace = upgrade.upgrade_trace(json.load(open(arg(a, "--trace"))))[0]
+        except (OSError, ValueError) as ex:
+            print("kit-cost: --trace refused: %s" % safety_text(str(ex)), file=sys.stderr); return 2
+        tokens = t.get("summary", {}).get("tokens")
+        t.setdefault("summary", {})
+        t.setdefault("events", [])
+        if tokens is None or t["summary"].get("usage_known") is False:
+            unknown = "trace has no usage data (usage_known=false)"
+        if not unknown and t["summary"].get("usage_complete") is not True:
+            partial = "only %s of %s turns reported usage" % (t["summary"].get("turns_with_usage"), t["summary"].get("n_turns"))
+        turns = [e["usage"] for e in t["events"] if e.get("kind") == "turn" and e.get("usage")]
+        model = model or (t["summary"].get("models") or [None])[0]
+    elif arg(a, "--record"):
+        from core import run_record
+        try:                                                    # R12: the SAME validator as the writer; an invalid record is refused, never priced
+            r = run_record.read(json.load(open(arg(a, "--record"))))[0]
+        except (OSError, ValueError) as ex:
+            print("kit-cost: --record refused: %s" % safety_text(str(ex)), file=sys.stderr); return 2
+        tokens = r.get("tokens")
+        if tokens is None or r.get("usage_known") is False:
+            unknown = "record has no usage data (usage_known=false)"
+        elif r.get("usage_complete") is not True:
+            partial = "record usage is not marked complete (usage_complete=%s)" % r.get("usage_complete")
+        record = r
+        ubm = r.get("usage_by_model")
+        if not unknown and not (isinstance(ubm, dict) and ubm) and len(set(r.get("models_seen") or [])) > 1 and not arg(a, "--model"):
+            unknown = None
+            multi = "record names %d models but carries no per-model usage_by_model; aggregate tokens cannot be priced at one model" % len(set(r["models_seen"]))
+        ua = r.get("unattributed_tokens")
+        if not unknown and not arg(a, "--model") and isinstance(ua, dict) and any(ua.get(k) for k in ("input", "cache_creation", "cache_read", "output")):
+            multi = "record has tokens from turns that name no model (unattributed_tokens); they cannot be priced at any model"
+        model = model or (r.get("models_seen") or [None])[0]
+    from core import safety
+    if tokens is not None and not unknown:                      # ONE usage rule + finite domain for every source (M11/M12/M15)
+        vu = safety.valid_usage(tokens) if isinstance(tokens, dict) else None
+        if vu is None and arg(a, "--tokens"):
+            print("kit-cost: --tokens must be an object with finite, non-negative whole-number buckets", file=sys.stderr); return 2
+        if vu is None:
+            unknown = "usage buckets are missing or not finite non-negative whole numbers"
+        else:
+            tokens = vu
+    if turns and not all(safety.valid_usage(x) for x in turns):
+        unknown = unknown or "a turn carries invalid usage"
+    if partial and not unknown and "--allow-partial" not in a:
+        out = {"usage_known": True, "usage_complete": False, "usd_low": None, "usd_high": None,
+               "reason": "usage partial: " + partial + "; refusing to price a lower bound as the total (use --allow-partial for a flagged lower bound)"}
+        if "--json" in a:
+            print(json.dumps(out, indent=1))
+        else:
+            print("kit-cost: %s" % out["reason"], file=sys.stderr)
+        return 3
+    if multi and not unknown:
+        out = {"usage_known": True, "usd_low": None, "usd_high": None, "price_verified": False, "reason": "refusing to price: " + multi}
+        if "--json" in a:
+            print(json.dumps(out, indent=1))
+        else:
+            print("kit-cost: %s" % out["reason"], file=sys.stderr)
+        return 3
+    if unknown:
+        out = {"usage_known": False, "usd_low": None, "usd_high": None, "reason": "usage unknown: " + unknown + "; refusing to price it as zero"}
+        if "--json" in a:
+            print(json.dumps(out, indent=1))
+        else:
+            print("kit-cost: %s" % out["reason"], file=sys.stderr)
+        return 3
+    if not tokens or not model:
+        print(__doc__, file=sys.stderr); return 2
+    try:
+        pn, p, entry = providers.find_model(cat, model, prov)
+    except KeyError as ex:
+        print("kit-cost: %s" % ex.args[0], file=sys.stderr); return 2
+    on = arg(a, "--on") or time.strftime("%Y-%m-%d")
+    from core import run_lifecycle as rl                       # ONE pricing implementation shared with the run lifecycle (0.19.0)
+    rcfg = {"agents": {"catalog": arg(a, "--catalog")}} if arg(a, "--catalog") else {}
+    if trace is not None:                                      # trace: every model's own usage at that model's own price (a mixed trace is never priced at one model)
+        lo, hi = rl.price_by_model(rcfg, trace, prov, on, arg(a, "--model"))
+        c = {"usd_low": lo, "usd_high": hi} if lo is not None else None
+    elif record is not None and isinstance(record.get("usage_by_model"), dict) and not arg(a, "--model"):
+        lo, hi = rl.price_usage_by_model(rcfg, record["usage_by_model"], prov, on, record.get("turns_by_model"))
+        c = {"usd_low": lo, "usd_high": hi} if lo is not None else None
+        model = model if len(record["usage_by_model"]) == 1 else "+".join(sorted(record["usage_by_model"]))
+    else:
+        est = rl.estimate_cost(rcfg, model, prov, tokens, on=on, turns=turns)
+        c = {"usd_low": est["usd_low"], "usd_high": est["usd_high"]} if est["priced"] else None
+    out = {"provider": pn, "model": model, "api_style": p["api_style"], "on_date": on, "usd_low": None, "usd_high": None,
+           "price_verified": c is not None,                       # c is only non-None when every involved model priced from a verified entry
+           "source_url": p["source_url"], "retrieved": p["retrieved"], "tokens": tokens}
+    if partial:
+        out.update(usage_known=True, usage_complete=False, partial=True, lower_bound=True)
+    if c:
+        out.update(c)
+    else:
+        out["reason"] = "model is UNPRICED/UNVERIFIED or a needed price (e.g. cache_read) is null: %s" % (entry.get("notes") or "see catalog")
+    if "--json" in a:
+        print(json.dumps(out, indent=1))
+    elif c:
+        print("%s/%s  $%.4f .. $%.4f  (prices %s, retrieved %s)" % (pn, model, c["usd_low"], c["usd_high"], p["source_url"], p["retrieved"]))
+    else:
+        print("%s/%s  UNPRICED  %s" % (pn, model, out["reason"]))
+    return 0 if c else 3
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-cost")
+sys.exit(main(sys.argv[1:]))

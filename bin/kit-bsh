@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""kit-bsh --request FILE      run one bounded-shell call through the tier-L runner (core/bsh.py); prints ONE JSON result on stdout
+kit-bsh --tier                print the runner tier record as JSON (Landlock ABI, arch, kernel, enabled, seccomp) and exit 0
+B13 S2a: the runner is NOT enabled for agents. Until stage S2b installs the seccomp filter every request is refused with
+{"status": "refused", "reason": "disabled", "enabled": false}. FILE is a JSON object {call, grants, ctx, decision} (the gate's own
+decide() result for that call); the registry is always the kit's own, never taken from the file. Commands are never read from stdin.
+Exit 0 ran, 3 refused, 2 usage. See docs/autonomy/B13-S2A-DECISIONS.md."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+from core import bsh
+
+REQUEST_MAX = 1 << 20
+
+
+def main(a):
+    if a == ["--tier"]:
+        print(json.dumps(bsh.tier(), sort_keys=True))
+        return 0
+    if len(a) != 2 or a[0] != "--request":
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        with open(a[1], "rb") as f:
+            data = f.read(REQUEST_MAX + 1)
+        if len(data) > REQUEST_MAX:
+            raise ValueError("request file too large")
+        req = json.loads(data.decode("utf-8"))
+        if not isinstance(req, dict):
+            raise ValueError("request must be a JSON object")
+    except (OSError, ValueError) as e:
+        print("kit-bsh: unreadable request (%s)" % type(e).__name__, file=sys.stderr)
+        return 2
+    req.pop("registry", None)                      # the registry is the kit's own, never the caller's
+    req.pop("limits", None)
+    r = bsh.run(req)
+    print(json.dumps(r, sort_keys=True))
+    return 0 if r.get("status") == "ran" else 3
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-bsh")
+sys.exit(main(sys.argv[1:]))

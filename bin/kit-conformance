@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""kit-conformance [--adapter NAME ...] [--generic-mapping FILE] [--verbose]   adapter x check table; exit 1 on any FAIL."""
+import sys as _sys
+if _sys.argv[1:2] in (["--help"], ["-h"]):
+    print(__doc__)
+    raise SystemExit(0)
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+import adapters
+from core import conformance, safety
+
+
+def main(a):
+    try:
+        return _main(a)
+    except (OSError, ValueError, KeyError) as ex:                     # G04: a bad --generic-mapping path/content is a usage error, not a traceback
+        print("kit-conformance: %s" % safety.safe_text(str(ex), 300), file=sys.stderr); return 2
+
+
+def _main(a):
+    names = [a[i + 1] for i, x in enumerate(a) if x == "--adapter" and i + 1 < len(a)]
+    gm = a[a.index("--generic-mapping") + 1] if "--generic-mapping" in a else __import__("core.resources", fromlist=["x"]).generic_mapping_path()
+    reg = adapters.registry()
+    sel = []
+    for n in names or reg:
+        if n == "generic-jsonl":                          # X01: explicit selection builds it from --generic-mapping (it is not in the registry)
+            sel.append(adapters.get("generic-jsonl", mapping=gm))
+        elif n in reg:
+            sel.append(reg[n])
+        else:
+            print("kit-conformance: unknown adapter %s (have %s, generic-jsonl)" % (adapters._ri(n), ", ".join(sorted(reg))), file=sys.stderr)
+            return 2
+    if not names:
+        sel.append(adapters.get("generic-jsonl", mapping=gm))
+    res = conformance.run(sel)
+    tab, fails = conformance.table(res)
+    print(tab)
+    if "--verbose" in a:
+        for n in res:
+            for c, (ok, det) in res[n].items():
+                print("  %-12s %-16s %s" % (n, c, det))
+    if fails:
+        print("\nFAIL:\n  " + "\n  ".join(fails), file=sys.stderr)
+        return 1
+    print("\nCONFORMANCE OK (%d adapters x %d checks)" % (len(res), len(conformance.CHECKS)))
+    return 0
+
+
+import os as _o, sys as _s; _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.realpath(__file__)), "..")); from core import argv as _argv; _argv.enforce("kit-conformance")
+sys.exit(main(sys.argv[1:]))

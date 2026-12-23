@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "layer": "team",
+  "tier": "haiku",
+  "tags": [
+    "team-payments",
+    "org-baseline"
+  ],
+  "agents": {
+    "headless": {
+      "timeout_s": 600
+    }
+  },
+  "policy": {
+    "allowed_providers": [
+      "anthropic",
+      "openai"
+    ],
+    "max_cost_per_run": 2.0,
+    "secrets_policy": "block",
+    "eval_gate": {
+      "min_pass_rate": 0.9
+    }
+  }
+}

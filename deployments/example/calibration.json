@@ -1,0 +1,96 @@
+{
+ "_about": "SYNTHETIC EXAMPLE: invented round numbers in the kit-calibrate output schema. Not measured from any real run; use it only to exercise kit-sim --calibration.",
+ "schema_version": 1,
+ "n_records": 1000,
+ "transcript_coverage": 0.5,
+ "tier_mix": {
+  "haiku": 0.2,
+  "null": 0.2,
+  "opus": 0.1,
+  "sonnet": 0.5
+ },
+ "outcome_mix": {
+  "done": 0.6,
+  "failed": 0.05,
+  "partial": 0.15,
+  "unknown": 0.2
+ },
+ "duration": {
+  "n": 500,
+  "median": 300.0,
+  "sigma": 1.0,
+  "p50": 300.0,
+  "p90": 1100.0
+ },
+ "tokens": {
+  "input": {
+   "n": 500,
+   "median": 50.0,
+   "sigma": 0.8,
+   "p50": 50,
+   "p90": 140
+  },
+  "cache_creation": {
+   "n": 500,
+   "median": 50000.0,
+   "sigma": 0.8,
+   "p50": 50000,
+   "p90": 140000
+  },
+  "cache_read": {
+   "n": 500,
+   "median": 500000.0,
+   "sigma": 1.0,
+   "p50": 500000,
+   "p90": 1800000
+  },
+  "output": {
+   "n": 500,
+   "median": 10000.0,
+   "sigma": 1.0,
+   "p50": 10000,
+   "p90": 36000
+  }
+ },
+ "mismatch": {
+  "checked": 200,
+  "rate": 0.0
+ },
+ "cost_estimate": {
+  "usd_low": 100.0,
+  "usd_high": 125.0,
+  "priced": 500,
+  "skipped": 0,
+  "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+  "retrieved": "2026-12-07",
+  "price_verified": false
+ },
+ "trace": {
+  "n_traces": 500,
+  "turns": {
+   "n": 500,
+   "p50": 15,
+   "p90": 40,
+   "max": 120
+  },
+  "tool_mix": {
+   "Bash": 0.5,
+   "Read": 0.2,
+   "Edit": 0.1,
+   "Write": 0.1,
+   "WebFetch": 0.05,
+   "other": 0.05
+  },
+  "tool_calls_per_trace": 20.0,
+  "error_rate": 0.05,
+  "loop_incidence": 0.01,
+  "stall_incidence": 0.1,
+  "stall_threshold_s": 300,
+  "wall_s": {
+   "n": 500,
+   "p50": 300.0,
+   "p90": 1100.0,
+   "max": 6000.0
+  }
+ }
+}

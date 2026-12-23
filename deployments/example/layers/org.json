@@ -1,0 +1,44 @@
+{
+  "schema_version": 2,
+  "layer": "org",
+  "default_provider": "anthropic",
+  "tier": "sonnet",
+  "models": {
+    "haiku": "claude-haiku-5-5",
+    "sonnet": "claude-sonnet-5-5",
+    "opus": "claude-opus-5-5"
+  },
+  "tags": [
+    "org-baseline"
+  ],
+  "agents": {
+    "allowed_adapters": [
+      "claude-code",
+      "codex",
+      "gemini-cli"
+    ],
+    "headless": {
+      "timeout_s": 900
+    }
+  },
+  "policy": {
+    "allowed_providers": [
+      "anthropic",
+      "openai",
+      "google"
+    ],
+    "allowed_models": [
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+      "gpt-6.2-sol",
+      "gemini-4-neon"
+    ],
+    "max_cost_per_run": 5.0,
+    "require_sandbox": true,
+    "secrets_policy": "redact",
+    "require_report": true,
+    "eval_gate": {
+      "min_pass_rate": 0.8
+    }
+  }
+}
