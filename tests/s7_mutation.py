@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Mutation run for B13 S7 part 1, the offline Bash mapper (core/shadow_bash_map.py and its block in core/shadow_replay.py). Mutant ids
-M1-M22 are the rows of the design's mutant table. Each mutant is a list of textual changes (each old text must occur exactly once, else
-BADPATCH) applied to a fresh copy of the kit under a temp dir; tests/test_shadow_bash_map.py runs on the copy. KILLED when it fails,
+"""Mutation run for B13 S7 part 1, the offline Bash mapper (core/shadow_bash_map.py and its block in core/shadow_replay.py), and for the
+replay's content guard (AUT-77: core/shadow_fsguard.py and its use in the replay and the mapper). Mutant ids M1-M22 are the rows of the
+design's mutant table; G1-G17 are the guard's. Each mutant is a list of textual changes (each old text must occur exactly once, else
+BADPATCH) applied to a fresh copy of the kit under a temp dir; tests/test_shadow_bash_map.py (M) or tests/test_shadow_fsguard.py (G, or the
+module named with the mutant) runs on the copy, under a 4 GiB address-space limit and a timeout. KILLED when it fails or times out,
 SURVIVED when it passes. Synthetic only: nothing outside the temp dir is written.
 
     python3 tests/s7_mutation.py [M1 ...]"""
 import os
+import resource
 import shutil
 import subprocess
 import sys
@@ -13,7 +16,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-B, R = "core/shadow_bash_map.py", "core/shadow_replay.py"
+B, R, G = "core/shadow_bash_map.py", "core/shadow_replay.py", "core/shadow_fsguard.py"
+FSG = "tests.test_shadow_fsguard"
 
 M = {
     "M1": [(B, "        elif c in \"'\\\"\":\n            state, quoted, word = c, True, word or \"\"\n", "")],
@@ -60,6 +64,28 @@ M = {
              '        if seg[i:i + 3] in ([("fd", "2"), ("op", ">"), ("w", "/dev/null")], [("fd", "2"), ("op", ">&"), ("w", "1")]):\n'
              '            seg, stripped = seg[:i] + seg[i + 3:], True\n')],
     "M22": [(B, "def _find(words):\n", "def _find(words):\n    if words[1:3] == [\"-maxdepth\", \"1\"]:\n        words = words[:1] + words[3:]\n")],
+    # AUT-77 content guard
+    "G1": [(G, '    p = posixpath.normpath(p if p.startswith("/") else posixpath.join(os.getcwd(), p))\n',
+            '    p = p if p.startswith("/") else posixpath.join(os.getcwd(), p)\n')],
+    "G2": [(G, '    return "/" + p.lstrip("/")\n', '    return p\n')],
+    "G3": [(G, '        return TRAVERSE if n in self.ancestors else None', '        return READ if n in self.ancestors else None')],
+    "G4": [(G, '        return posixpath.join(os.path.realpath(head), *rest) if rest else os.path.realpath(head)', '        return os.path.realpath(n)')],
+    "G5": [(G, '        g.unknown += 1\n        raise AttributeError("shadow replay: os.%s', '        return getattr(inner, name)\n        raise AttributeError("shadow replay: os.%s')],
+    "G6": [(G, '            if isinstance(path, int):\n                return                                    # an fd',
+            '            if True:\n                return                                    # an fd')],
+    "G7": [(G, '_REFUSE = ("subprocess.Popen", ', '_REFUSE = ("not-an-event", ')],
+    "G8": [(G, '            m.open = self.open\n', '')],
+    "G9": [(R, '    return "/" + v.lstrip("/") if isinstance(v, str) and v.startswith("//") else v', '    return v')],
+    "G10": [(B, '"argv": [sr.one_root(w) for w in words]}', '"argv": words}')],
+    "G11": [(R, '                    with phase():                  # AUT-77', '                    with contextlib.nullcontext():  # AUT-77')],
+    "G12": [(G, '        if dir_fd is not None:\n            base = self._fds.get(dir_fd)', '        if False:\n            base = self._fds.get(dir_fd)')],
+    "G13": [(R, '    g.install(suspend=() if classification_only else ((pol, "deployment_check"),))', '    g.install()')],
+    "G14": [(G, '        while self._saved:', '        while False:')],
+    "G15": [(G, '(k == TRAVERSE and what in ("meta", "dir"))):', '(k == TRAVERSE)):')],
+    "G16": ([(G, '    os.fsencode(p)                    # a path', '    pass                              # a path')],
+            ["tests.test_shadow_replay.GateCauseBreakdown"]),
+    "G17": [(G, '        ok = k == RW or (k == READ and what != "write") or (k == TRAVERSE and what in ("meta", "list", "dir"))',
+             '        ok = k is not None')],
 }
 
 
@@ -75,7 +101,8 @@ def _copy(dst):
 def one(mid, base):
     dst = os.path.join(base, mid)
     _copy(dst)
-    for f, old, new in M[mid]:
+    changes, modules = M[mid] if isinstance(M[mid], tuple) else (M[mid], [FSG if mid.startswith("G") else "tests.test_shadow_bash_map"])
+    for f, old, new in changes:
         path = os.path.join(dst, f)
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
@@ -83,7 +110,11 @@ def one(mid, base):
             return "%s BADPATCH count=%d (%s)" % (mid, text.count(old), f)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text.replace(old, new))
-    p = subprocess.run([sys.executable, "-m", "unittest", "tests.test_shadow_bash_map"], cwd=dst, capture_output=True, text=True, timeout=600)
+    try:
+        p = subprocess.run([sys.executable, "-m", "unittest"] + modules, cwd=dst, capture_output=True, text=True, timeout=900,
+                           preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30)))
+    except subprocess.TimeoutExpired:
+        return "%s KILLED (timeout)" % mid
     failed = sorted({ln.split("(")[0].split(None, 1)[1].strip() for ln in p.stderr.splitlines() if ln.startswith(("FAIL: ", "ERROR: "))})
     if p.returncode == 0:
         return "%s SURVIVED" % mid

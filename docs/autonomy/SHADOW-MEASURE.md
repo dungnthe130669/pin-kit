@@ -407,7 +407,7 @@ unchanged. Code: `core/shadow_bash_map.py` (lexer, translators, classes) called 
   operators other than `&&`, `;`, newline refuse; one leading `cd P` is allowed; at most 8 segments; only trailing `2>/dev/null` and `2>&1`
   are dropped, every other redirect refuses; an env prefix refuses; then per segment bounded shell, translator, runner shape, reason.
 - **No rule copy.** A and B are decided only by `autonomy_gate.decide()` (empty gate state, nothing logged). Translator flags are parsed by
-  `autonomy_policy.match_argv`. Operands are never rewritten, so an absolute operand is refused by production (operand rule), except as a
+  `autonomy_policy.match_argv`. Operands are never rewritten (a leading `//` is collapsed, see Content guard), so an absolute operand is refused by production (operand rule), except as a
   Read/Grep path that production finds inside the read roots. There are no write translators: `rm`, `cp`, `touch`, `sed -i`, redirects
   into a file all end in E, although Write/Edit could express some of them.
 - **Output:** closed sets only, zeros included, sums asserted: `population`, `not_in_population`, `by_class`, `a_by_bsh_profile`,
@@ -419,10 +419,62 @@ unchanged. Code: `core/shadow_bash_map.py` (lexer, translators, classes) called 
   system/global git config is read by production, but its flagging keys only flag a path inside a repository found on disk, which a
   path-only replay has none of: **this block does not show whether a host's git config would deny writes.** A bare program name
   (`core.pager = foo`) flags nothing at all. The `Bash` class declares no argument keys, so an unknown input key does not park it.
-- **"Nothing is opened" does not hold in two places** (BACKLOG AUT-77). (1) The replay itself, with or without this flag: the recorded
-  command text is not re-rooted, so for a raw command that an exec profile binds (`cat`, `wc` with a file) production opens and hashes the
-  named real file while classifying; an unreadable one parks `gate_error` and leaves the population. (2) A mapped Read/Grep whose relative
-  path has enough `..` to leave the empty root is opened by the content check. In both, only closed labels and counts reach the output.
+- **Content guard (AUT-77, `core/shadow_fsguard.py`).** Before it, "nothing is opened" did not hold: a raw command an exec profile binds
+  (`cat`, `wc` with a file) made production open and hash the named real file (an unreadable one parked `gate_error`), and with this
+  flag a mapped path with enough `..` to leave the empty root, or an absolute operand, reached the real file. Now every decision (with
+  and without this flag) runs inside the guard: each `core.*` module except the replay's reader sees an `os`/`open` stand-in that makes a
+  path absolute, normalises it LEXICALLY (`..` applied to the text, a leading `//` collapsed), classifies it against an enumerated
+  allowlist and either hands the normalised path to the real call or answers "absent" (ENOENT, False, an empty listing). The allowlist:
+  the replay's temp root (read/write, except the empty root `fs`); the system/global git config files (`gitdir.scope_files`, a host
+  input); the exec profiles' executables in the fixed search dirs and their realpaths; the kit's `schemas/` and `core/data/`; and the
+  parent directories of all of these (metadata and an O_DIRECTORY open only, an empty listing, no file open). `realpath` resolves only
+  the longest allowed prefix for real and appends the rest as text, so a symlink outside the list is never followed. An `os` or
+  `os.path` attribute off the guard's fixed lists raises inside a decision. A process audit hook refuses any open, listing, mutation,
+  chdir or exec outside the allowlist that bypasses the stand-in (io.open, pathlib, a lazy import, an `os.open` with a relative name);
+  such a call parks `gate_error` and adds to the guard's `blocked` count. The gate, matcher, policy and runner are unchanged and have no
+  switch: the replay installs the guard for one replay and always restores it, like `_skip_deployment_check`. With
+  `--no-classification-only` the gate's own deployment check (installation facts, no transcript input) runs with the guard off.
+- **How a new production read site is caught:** `tests/test_shadow_fsguard.py` replays a table of path forms (absolute, `..`, `//`,
+  dot segments, HOME absolute and `~`, `file://`, symlink, symlinked component, a link outside into the planted dir) x tools (raw Bash
+  incl. `cd` prefixes and attached option values, typed Read/Write/Edit/NotebookEdit/Grep/Glob, `mcp__kit__bsh`, another MCP tool),
+  with and without this flag, under a recorder (audit hook + wrappers of `os.open` with its `dir_fd`, `stat`, `lstat`, `readlink`,
+  `listxattr`, `access`). It fails on any event on a planted path, any listing outside the replay's own dirs, a `blocked` count above 0
+  (a site that bypasses the stand-in) or an `unknown` count above 0 (a new `os` attribute); a site that bypasses both (a stat through a
+  module the stand-in does not replace) is seen by the recorder (test_09 pins that). Guard mutants G1-G17 in `tests/s7_mutation.py`.
+- **Audit of what the replay can open, list, read or follow.** Closed = the guard answers "absent" for anything outside the allowlist.
+
+  | where | what | now |
+  |---|---|---|
+  | `autonomy_policy` `_snapshot` / `_walk_open` / `_target` / `_sha_file` | content binding, identity, credential scan (`open` per component with `dir_fd`, `stat`, read) | closed |
+  | `autonomy_policy` confine / `_cred_path` / `cred_type` / exec-profile binding | `realpath` (22 sites), `isfile`, `isdir`, `lexists`, `stat`, `lstat` | closed; `realpath` resolves only an allowed prefix |
+  | `autonomy_policy` search walk (`scandir`), `_bsh_moved_tree_protected` (`listdir`) | Grep/Glob targets, a moved tree | closed |
+  | `autonomy_policy` executable check (`isfile`, `access X_OK`) | exec-profile programs in the fixed search dirs | allowed (READ list) |
+  | `autonomy_policy.deployment_facts` (`walk`, `lstat`, `listxattr`) | kit installation, `sys.path` | skipped in classification-only (as before); with `--no-classification-only` guard off (no transcript input) |
+  | `autonomy_policy` `_agent_can_replace` / `_fact` | owner, mode, xattrs of the log/evidence roots and their parents | allowed (temp root and its parents) |
+  | `gitdir` git-dir walk (`control_reason`, `dir_mutation_reason`, `repo_resources`: `lstat` up the parents, `.git`, `HEAD`, `commondir`, `config`) | for every target, including one that leaves the empty root | closed: no repository is found outside the temp root |
+  | `gitdir.global_state` (`scope_files`, `_read_scope`, `_scan`) | system/global git config; scripts only inside writable roots (all under `fs`) | config files allowed; program paths named there are resolved as text |
+  | `decision_log`, `evidence_store`, `safety` (open, `glob`, `mkstemp`, `link`, `replace`, `chmod`) | throwaway logs, anchors, evidence stores | allowed (temp root) |
+  | `schema_check`, `run_record`, registry | kit `schemas/`, `core/data/` | allowed |
+  | `evidence_store` git, `secrets` matcher subprocesses | exec | refused by the hook (not reached on the fixtures or the table: `blocked` 0) |
+  | `shadow_replay` reader (`os.walk`, open), `VERSION`, `--out` and its git check, `mkdtemp` / `rmtree` | the input transcript dirs, the kit, the operator's output path, the temp root | outside the guard: never a path from transcript content |
+  | `shadow_replay` per-call code (`map_call`, `_ctx`, causes, read modes, mapper) | none of its own (pure); everything goes through production | under the hook |
+- **What still touches real paths:** `stat`, `lstat`, `listxattr`, `access`, `readlink` and an O_DIRECTORY open on the allowlist and its
+  parent directories (`/`, the temp dir, the search dirs, `/etc`, HOME and its parents, the kit's parents); `realpath` on an allowed
+  prefix. A transcript path that IS one of those parents gets its real metadata (exists, is a directory, owner and mode), so its
+  classification can differ from an absent path's; no listing, no file content and no path below it is reached. `pwd`/`grp` lookups for
+  the replay's own fixed uid read host account data, never a transcript path.
+- **A leading `//`** (in a bounded-shell argv item or cwd, raw or mapped) is collapsed to `/` before production sees it: `normpath` keeps a
+  leading `//` and production's parent walk in `autonomy_policy._bsh_created` never reaches `/` from it, so such a call grew without
+  bound (it is a live-gate behaviour too: BACKLOG AUT-78; the gate is not changed here). The counts equal those of the same call with
+  one `/` (test_05).
+- **Counts on the synthetic fixtures** are unchanged (the three shadow fixtures with this flag give the document recorded before the
+  guard, `tests/fixtures/shadow-pre-aut77-document.json`), except where a real file was opened before: a raw `cat` of an unreadable
+  planted file used to park `gate_error` (outside the population) and is now an absent target in the population (T28).
+- **Earlier replays of real data** (before this guard) may have opened, hashed and credential-scanned files named in the recorded
+  commands (raw `cat`/`wc` and other exec-profile commands, `..` paths that left the empty root, mapped operands), and their throwaway
+  logs in the deleted temp root may have held those hashes. The output document is built from closed label sets with zeros and asserted
+  sums (tests/test_shadow_replay.py), so only closed labels and counts reached it; an unreadable file changed the counts (`gate_error`).
+  Not re-checked against any real run here.
 - **It cannot support:** enabling the runner, any claim about a gated agent (the transcripts come from an ungated harness), thresholds, or
   a per-repository refusal share. It does NOT close AUT-75. Needs the approvals of 6.3 before any real data.
 

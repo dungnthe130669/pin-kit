@@ -157,7 +157,7 @@ Question: of the `Bash` calls denied `outside_grant`, how many would the bounded
 - **No operand rewrite:** an absolute operand stays absolute. Rewriting it would count a call that production refuses today.
 - **Observed differences from the design's expectations** (production kept, pinned by tests): an unknown `Bash` input key does not park
   `gate_error`; a flagging global git config does not turn a path-only write into `permission_edit`; raw `cat`/`wc` in the existing replay
-  opens the named file (BACKLOG AUT-77).
+  opened the named file (BACKLOG AUT-77; closed in the replay by the content guard, SHADOW-MEASURE.md 6.6).
 
 ## Not decided here
 

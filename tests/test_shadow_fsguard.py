@@ -6,7 +6,7 @@ real os.open (resolving dir_fd, which the audit event does not carry), os.stat, 
 watches every replay. A violation is any event on a path under the
 planted root other than the input transcripts, any event on a path under HOME other than git's global config files and their parents, or
 a directory listing outside the input transcripts, the replay's own `kit-shadow-*` temp root and the kit's schemas/ and core/data/."""
-import contextlib, genericpath, io, json, os, shutil, subprocess, sys, tempfile, textwrap, unittest
+import contextlib, genericpath, io, json, os, resource, shutil, subprocess, sys, tempfile, textwrap, unittest
 from unittest import mock
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, KIT)
@@ -154,9 +154,28 @@ def transcript(calls):
     return d
 
 
+@contextlib.contextmanager
+def memory_cap(extra=2 << 30):
+    """A soft address-space cap of the current size + `extra` while in-process replays run: a regression into an unbounded loop (see
+    NoLoop) ends in MemoryError instead of exhausting the host. Restored afterwards."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    try:
+        with open("/proc/self/statm") as fh:
+            size = int(fh.read().split()[0]) * resource.getpagesize()
+    except OSError:
+        yield
+        return
+    cap = size + extra if hard == resource.RLIM_INFINITY else min(size + extra, hard)
+    resource.setrlimit(resource.RLIMIT_AS, (cap if soft == resource.RLIM_INFINITY else min(cap, soft), hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
+
+
 def watched(calls, **kw):
     d = transcript(calls)
-    with REC.watch([d]) as rec:
+    with memory_cap(), REC.watch([d]) as rec:
         doc = sr.replay([d], agent_config_dir=".claude", **kw)
     return doc, list(rec.hits)
 
@@ -387,6 +406,22 @@ class FailClosed(unittest.TestCase):
             self.assertEqual(pol.os.path.realpath("//" + S["p"] + "/d/../s.txt"), S["p"] + "/s.txt")
         self.assertEqual(g.blocked, 5)
         open(f).close()                                       # outside the phase nothing is in the way
+
+    def test_14_the_stand_in_answers_absent_without_the_hook(self):
+        """The stand-in itself refuses (ENOENT), so the hook stays a backstop: a planted file, a write into a READ area, a file open of a
+        parent directory and a listing of a planted dir are all absent and `blocked` stays 0."""
+        g, tmp = self._guard()
+        schema = os.path.join(KIT, "schemas", os.listdir(os.path.join(KIT, "schemas"))[0])
+        with g.phase():
+            for act in (lambda: pol.open(S["p"] + "/s.txt").close(), lambda: pol.open(schema, "a").close(),
+                        lambda: pol.os.open("/", os.O_RDONLY), lambda: pol.os.listdir(S["p"]), lambda: pol.os.stat(S["alias"] + "/f")):
+                with self.assertRaises(FileNotFoundError):
+                    act()
+            with pol.open(schema, "rb") as fh:               # an allowed read goes through
+                self.assertTrue(fh.read(1))
+            self.assertTrue(pol.os.path.isdir("//" + tmp.lstrip("/")))    # `//x` is `/x`: classified as the same directory
+            self.assertFalse(pol.os.path.exists("//" + S["p"].lstrip("/") + "/s.txt"))
+        self.assertEqual(g.blocked, 0)
 
     def test_12_the_deployment_check_runs_with_the_guard_off(self):
         from core import shadow_fsguard as fg

@@ -91,7 +91,7 @@ class Guard:
         self.read_prefix = frozenset(x for p in READ_PREFIXES for x in both(p))
         anc = set()
         for p in self.read_exact | self.read_prefix | self.rw:
-            while p != "/":
+            while posixpath.dirname(p) != p:              # stops at the dirname fixed point, whatever the prefix
                 p = posixpath.dirname(p)
                 anc.add(p)
         self.ancestors = frozenset(anc)
@@ -133,7 +133,7 @@ class Guard:
         if n is None:
             raise ValueError("shadow replay: realpath of a non-path")
         head, rest = n, []
-        while head != "/" and self.kind(head) is None:
+        while self.kind(head) is None and posixpath.dirname(head) != head:     # stops at the dirname fixed point
             head, tail = posixpath.split(head)
             rest.insert(0, tail)
         return posixpath.join(os.path.realpath(head), *rest) if rest else os.path.realpath(head)
