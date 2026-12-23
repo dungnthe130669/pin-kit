@@ -927,7 +927,10 @@ def finalize(root, name, cfg, forced=None, reason=None, exit_code=None, timed_ou
 def spawn_supervisor(root, name):
     token = (read_json(Paths(root, name).state, {}) or {}).get("round_token") or ""
     pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    env = dict(os.environ, PYTHONPATH=pkg_root + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    # Keep only non-empty ABSOLUTE PYTHONPATH entries: an empty entry (e.g. the trailing ":" when PYTHONPATH was unset) means the
+    # current directory, which `site` searches for sitecustomize.py at interpreter start, before any statement below runs.
+    extra = [x for x in os.environ.get("PYTHONPATH", "").split(os.pathsep) if x and os.path.isabs(x)]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([pkg_root] + extra))
     # `python -c` puts the CURRENT directory at sys.path[0], ahead of PYTHONPATH: a foreign checkout with `adapters/` or `core/` in
     # the operator's cwd would be imported (and run as the operator). The FIRST statement replaces that entry with the trusted
     # package root (passed as argv[1]) before any other import. No -I/-P: PYTHONPATH (plugins) must keep working.
