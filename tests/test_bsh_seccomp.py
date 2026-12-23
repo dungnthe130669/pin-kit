@@ -64,7 +64,7 @@ vhangup acct swapon swapoff quotactl quotactl_fd settimeofday clock_settime cloc
 mount umount2 pivot_root chroot fsopen fsconfig fsmount fspick move_mount open_tree mount_setattr name_to_handle_at open_by_handle_at
 """.split())
 ORACLE_NOSYS = {"clone3"}
-ORACLE_ARG = {"socketpair", "ioctl", "clone", "kill", "rt_sigqueueinfo", "tgkill", "rt_tgsigqueueinfo", "prlimit64", "setpriority",
+ORACLE_ARG = {"socketpair", "ioctl", "fcntl", "clone", "kill", "rt_sigqueueinfo", "tgkill", "rt_tgsigqueueinfo", "prlimit64", "setpriority",
               "ioprio_set"}
 CLONE_NEW = {"NEWNS": 0x00020000, "NEWCGROUP": 0x02000000, "NEWUTS": 0x04000000, "NEWIPC": 0x08000000, "NEWUSER": 0x10000000,
              "NEWPID": 0x20000000, "NEWNET": 0x40000000}
@@ -79,8 +79,10 @@ def oracle(name, args):
     s32 = [x - (1 << 32) if x & 0x80000000 else x for x in lo]
     if name == "socketpair":
         return ALLOW if lo[0] == 1 and (lo[1] & ~(0o4000 | 0o2000000) & M32) in (1, 5) else EPERM
-    if name == "ioctl":
-        return EPERM if lo[1] in (0x5412, 0x541C) else ALLOW
+    if name == "ioctl":             # F2 + review fix: TIOCSTI, TIOCLINUX; FIOSETOWN, SIOCSPGRP (pointer: decided whole)
+        return EPERM if lo[1] in (0x5412, 0x541C, 0x8901, 0x8902) else ALLOW
+    if name == "fcntl":             # review fix (consistent with S1): F_SETOWN to a negative pid (a group); F_SETOWN_EX whole
+        return EPERM if lo[1] == 15 or (lo[1] == 8 and s32[2] < 0) else ALLOW
     if name == "clone":
         return EPERM if lo[0] & sum(CLONE_NEW.values()) else ALLOW
     if name in ("kill", "rt_sigqueueinfo"):
@@ -220,7 +222,9 @@ class Table(unittest.TestCase):
             self.assertEqual((t["max"], t["by_nr"]), (5, {0: "read", 1: "write", 5: "late"}))
             r = subprocess.run([sys.executable, GEN, h, "--source", "fixture", "--check", out], capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            for bad in ("#define __NR_a 0\n#define __NR_a 1\n", "#define __NR_a 0\n#define __NR_b 0\n", "#define __NR_a (1+2)\n", "nothing\n"):
+            for bad in ("#define __NR_a 0\n#define __NR_a 1\n", "#define __NR_a 0\n#define __NR_b 0\n", "#define __NR_a (1+2)\n", "nothing\n",
+                        "#define __NR_read 0\n#define __NR_write (1 + 0)\n", "#define __NR_read 0\n#  define __NR_write 1\n",
+                        "#define __NR_read 0\n#define __NR_write\n", "#define __NR_read 0\n#define __NR_Write 1\n"):
                 with open(h, "w") as f:
                     f.write(bad)
                 r = subprocess.run([sys.executable, GEN, h, "--out", out], capture_output=True, text=True, timeout=60)
@@ -245,7 +249,7 @@ class Table(unittest.TestCase):
 # ================================================================ offline: the compiled program (builder tests)
 def _arg_values(extra=()):
     base = [0, 1, 2, 5, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFFFFFE, 0x5412, 0x541C, 0x800, 0x80000, 1 | 0x800, 1 | 0x80000,
-            5 | 0x800 | 0x80000, 2 | 0x80000, 1 | 0x100, 3] + list(CLONE_NEW.values()) + list(extra)
+            5 | 0x800 | 0x80000, 2 | 0x80000, 1 | 0x100, 3, 8, 9, 15, 16, 0x8901, 0x8902, 0x8903, 0x8904] + list(CLONE_NEW.values()) + list(extra)
     out = []
     for v in base:
         out += [v, v | (1 << 32), v | 0xFFFFFFFF00000000]
@@ -303,6 +307,23 @@ class Builder(unittest.TestCase):
                 for a1 in vals:
                     args = (a0, a1, 0, 0, 0, 0)
                     self.assertEqual(interp(self.prog, nr, args), oracle(name, args), (name, hex(a0), hex(a1)))
+
+    def test_async_owner_rules(self):
+        """Review fix: fcntl F_SETOWN with a negative (group) owner and F_SETOWN_EX -> EPERM; ioctl FIOSETOWN / SIOCSPGRP -> EPERM;
+        every other fcntl/ioctl command unchanged (low words only)."""
+        fc, io = self.t["by_name"]["fcntl"], self.t["by_name"]["ioctl"]
+        cmds = [0, 1, 2, 3, 4, 8, 9, 10, 11, 15, 16, 1024, 1030, 8 | (1 << 32), 15 | (1 << 32), 0x8901]
+        owners = [0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFFFFFE, 5 | (0xFFFFFFFF << 32), 0xFFFFFFFF | (1 << 32), (1 << 64) - 1]
+        for cmd in cmds:
+            for owner in owners:
+                args = (3, cmd, owner, 0, 0, 0)
+                self.assertEqual(interp(self.prog, fc, args), oracle("fcntl", args), (hex(cmd), hex(owner)))
+        for cmd, owner, want in ((8, 0xFFFFFFFF, EPERM), (8, 0x80000000, EPERM), (8, 77, ALLOW), (8, 0, ALLOW), (15, 0, EPERM), (15, 77, EPERM),
+                                 (9, 0xFFFFFFFF, ALLOW), (4, 0xFFFFFFFF, ALLOW), (8, 77 | (0xFFFFFFFF << 32), ALLOW), (8, (1 << 32) | 0xFFFFFFF0, EPERM)):
+            self.assertEqual(interp(self.prog, fc, (3, cmd, owner, 0, 0, 0)), want, (cmd, hex(owner)))
+        for cmd, want in ((0x8901, EPERM), (0x8902, EPERM), (0x8901 | (1 << 32), EPERM), (0x8903, ALLOW), (0x8904, ALLOW), (0x5401, ALLOW),
+                          (0x5410, ALLOW), (0x5452, ALLOW)):
+            self.assertEqual(interp(self.prog, io, (3, cmd, 0, 0, 0, 0)), want, hex(cmd))
 
     def test_socketpair_masks_only_nonblock_and_cloexec(self):
         nr = self.t["by_name"]["socketpair"]
@@ -499,6 +520,38 @@ def clone_newuser():
     if v > 0:
         os.waitpid(v, 0)
     return rc(v)
+def owner_pair():
+    v, a, b = pair(1 | 0o2000000)
+    if v < 0:
+        raise OSError(-v, "pair")
+    return a, b
+def setown(owner):
+    a, _b = owner_pair()
+    return rc(sc(72, a, 8, owner))
+def setown_ex():
+    a, _b = owner_pair()
+    ex = ctypes.create_string_buffer(struct.pack("ii", 2, os.getpgrp()), 8)
+    return rc(sc(72, a, 15, ex))
+def ioctl_owner(cmd):
+    a, _b = owner_pair()
+    v = ctypes.c_int(-os.getpgrp())
+    return rc(sc(16, a, cmd, ctypes.byref(v)))
+def sigio_to_group():
+    import signal
+    got = []
+    signal.signal(signal.SIGIO, lambda *_: got.append(1))
+    a, b = owner_pair()
+    v = sc(72, a, 8, -os.getpgrp())
+    if v < 0:
+        return rc(v)
+    sc(72, a, 4, os.O_ASYNC | os.O_NONBLOCK)
+    os.write(b, b"x")
+    import time
+    for _ in range(100):
+        if got:
+            break
+        time.sleep(0.01)
+    return "sigio:%d" % len(got)
 def ptrace_peek():
     return rc(sc(101, 2, os.getppid(), 0, 0))
 KEY = 0x6b697432
@@ -545,6 +598,12 @@ CASES = {
     "setpriority_self": lambda: rc(sc(141, 0, 0, 19)),
     "ioprio_set_sentinel": lambda: rc(sc(251, 1, P["sentinel"], (2 << 13) | 4)), "ioprio_set_pgrp": lambda: rc(sc(251, 2, 0, (2 << 13) | 4)),
     "ioprio_set_self": lambda: rc(sc(251, 1, 0, (2 << 13) | 4)),
+    "fcntl_setown_pgrp": lambda: setown(-os.getpgrp()), "fcntl_setown_pgrp_hiword": lambda: setown((1 << 32) | ((-os.getpgrp()) & 0xFFFFFFFF)),
+    "fcntl_setown_self": lambda: setown(os.getpid()), "fcntl_setown_ex": setown_ex, "fcntl_getown": lambda: rc(sc(72, owner_pair()[0], 9, 0)),
+    "fcntl_setfl": lambda: rc(sc(72, owner_pair()[0], 4, os.O_NONBLOCK)),
+    "ioctl_fiosetown_pgrp": lambda: ioctl_owner(0x8901), "ioctl_siocspgrp_pgrp": lambda: ioctl_owner(0x8902),
+    "ioctl_fiogetown": lambda: rc(sc(16, owner_pair()[0], 0x8903, ctypes.byref(ctypes.c_int()))),
+    "sigio_to_group": sigio_to_group,
     "ptrace_peek_parent": ptrace_peek, "process_vm_readv": lambda: pvm(310), "process_vm_writev": lambda: rc(sc(311, os.getpid(), 0, 0, 0, 0, 0)),
     "pidfd_getfd": pidfd_getfd, "kcmp": lambda: rc(sc(312, os.getpid(), os.getpid(), 0, 0, 0)),
     "move_pages": lambda: rc(sc(279, 0, 0, 0, 0, 0, 0)), "process_madvise": lambda: rc(sc(440, -1, 0, 0, 0, 0)),
@@ -632,6 +691,13 @@ CASES = {
     "fchmod_root_file": ("13", "M2", "EPERM", "DAC: not the owner of a root-owned toolchain file (M2 allows fchmod)"),
     "ioctl_tiocsti": ("-", "F2", "EPERM", None), "ioctl_tiocsti_hiword": ("-", "F2", "EPERM", None), "ioctl_tioclinux": ("-", "F2", "EPERM", None),
     "ioctl_tcgets": ("-", "F2", "ENOTTY", "allowed; /dev/null is not a tty"),
+    "fcntl_setown_pgrp": ("15", "OWN", "EPERM", None), "fcntl_setown_pgrp_hiword": ("15", "OWN", "EPERM", None),
+    "fcntl_setown_self": ("15", "OWN", "ok", "positive-pid owner: allowed either way (residual, AUT-74)"),
+    "fcntl_setown_ex": ("15", "OWN", "EPERM", None), "fcntl_getown": ("15", "OWN", "ok", "allowed either way"),
+    "fcntl_setfl": ("15", "OWN", "ok", "allowed either way"),
+    "ioctl_fiosetown_pgrp": ("15", "OWN", "EPERM", None), "ioctl_siocspgrp_pgrp": ("15", "OWN", "EPERM", None),
+    "ioctl_fiogetown": ("15", "OWN", "ok", "allowed either way"),
+    "sigio_to_group": ("15", "OWN", "EPERM", None),
     "inotify_init1": ("14", "F3", "EPERM", None), "inotify_init": ("14", "F3", "EPERM", None), "inotify_add_watch": ("14", "F3", "EPERM", None),
     "fanotify_init": ("-", "F3", "EPERM", None),
     "clone_newuser": ("16", "P1", "EPERM", None), "clone3": ("16", "P2", "ENOSYS", None), "thread": ("16", "P2", "ok", "allowed either way"),
@@ -849,6 +915,12 @@ class Live(unittest.TestCase):
     def test_seccomp_ioctl_f2_and_watches_f3(self):
         self.rows("F2", "F3")
 
+    def test_async_owner_group_signals(self):
+        """Review fix: a group SIGIO owner (F_SETOWN < 0, F_SETOWN_EX, FIOSETOWN, SIOCSPGRP) is EPERM; the control run shows the path
+        works without the filter (SIGIO reached the sub-fork's own one-member group: "sigio:1")."""
+        self.rows("OWN")
+        self.assertEqual(self.c["sigio_to_group"], "sigio:1")
+
     def test_seccomp_process_p1_p2_p3(self):
         """P1 clone(CLONE_NEWUSER) EPERM, P2 clone3 ENOSYS with threads still working (M49), P3 unshare/setns EPERM."""
         self.rows("P1", "P2", "P3")
@@ -978,13 +1050,17 @@ class Runner(unittest.TestCase):
         self.assertEqual(self._forked(bsh.install_seccomp), 10 + errno.EPERM)
 
     def test_filter_installed_last_before_exec_and_inherited(self):
-        """/proc/self/status of the exec'd program: Seccomp 2 (filter mode), one filter, NoNewPrivs 1; a grandchild inherits it."""
+        """/proc/self/status of the exec'd program: Seccomp 2 (filter mode), ONE MORE filter than this test process carries (a
+        filter inherited from whatever runs the tests is kept, review fix), NoNewPrivs 1; a grandchild inherits it."""
         r = self.exec_py("import os\nprint(open('/proc/self/status').read())\npid = os.fork()\nif pid == 0:\n"
                          "    import socket\n    try:\n        socket.socket()\n        os._exit(3)\n    except PermissionError:\n        os._exit(7)\n"
                          "print('grandchild', os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))", grants=bsh.profile_grants("write_worktree", self.root, []) + [("/proc", bsh.R_DIR)])
         self.assertEqual(r["status"], "ran", r)
         st = dict(line.split(":\t", 1) for line in r["stdout"].splitlines() if ":\t" in line)
-        self.assertEqual((st.get("Seccomp", "").strip(), st.get("Seccomp_filters", "").strip(), st.get("NoNewPrivs", "").strip()), ("2", "1", "1"), r["stdout"][-400:])
+        with open("/proc/self/status") as f:
+            inherited = int(dict(line.split(":\t", 1) for line in f.read().splitlines() if ":\t" in line).get("Seccomp_filters", "0").strip())
+        self.assertEqual((st.get("Seccomp", "").strip(), st.get("Seccomp_filters", "").strip(), st.get("NoNewPrivs", "").strip()),
+                         ("2", str(inherited + 1), "1"), r["stdout"][-400:])
         self.assertIn("grandchild 7", r["stdout"])
 
     def test_public_entry_refused_with_filter_installed(self):

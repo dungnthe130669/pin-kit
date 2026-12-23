@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 P, R = "core/autonomy_policy.py", "core/data/capabilities.json"
 B = "core/bsh.py"
 SC = "core/bsh_seccomp.py"
+G = "scripts/gen_seccomp_table.py"
 M = {
     # ---- design section 6.2, the S1 rows
     "m01_classify_ignores_profile": [(P, '        if r["profile"] != profile or "argv" not in r:', '        if "argv" not in r:')],
@@ -187,7 +188,7 @@ M = {
     "b03_runs_merge_across_actions": [(SC, "            while hi + 1 <= tab[\"max\"] and cls[hi + 1][1] == action:", "            while hi + 1 <= tab[\"max\"] and cls[hi + 1][1] in ACTION_RET:")],
     "b04_args_high_word_loaded": [(SC, "    return 16 + 8 * i", "    return 20 + 8 * i")],
     "b05_gaps_allowed": [(SC, '("X2", NOSYS, None)', '("X2", ALLOW, None)')],
-    "b06_tioclinux_not_checked": [(SC, "                (BPF_JEQ_K, 1, 0, TIOCLINUX),", "                (BPF_JEQ_K, 1, 0, TIOCSTI),")],
+    "b06_tioclinux_not_checked": [(SC, "                (BPF_JEQ_K, 3, 0, TIOCLINUX),", "                (BPF_JEQ_K, 3, 0, TIOCSTI),")],
     "b07_clone_mask_misses_newuser": [(SC, "0x08000000 | 0x10000000 | 0x20000000", "0x08000000 | 0x20000000")],
     "b08_tgid_zero_allowed": [(SC, "                (BPF_JEQ_K, 2, 0, 0),\n                (BPF_JGE_K, 1, 0, SIGN_BIT),", "                (BPF_JEQ_K, 2, 0, 0xFFFFFFFF),\n                (BPF_JGE_K, 1, 0, SIGN_BIT),")],
     "b09_which_not_checked": [(SC, "            (BPF_JEQ_K, 0, 3, which),", "            (BPF_JGE_K, 0, 3, 0),")],
@@ -202,6 +203,15 @@ M = {
     "b16_install_nnp_not_checked": [(B, "    if _libc.prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1:", "    if False:")],
     "b17_killed_by_policy_not_reported": [(B, "                  killed_by_policy=raw[\"signal\"] == signal.SIGSYS,", "                  killed_by_policy=False,")],
     "b18_hook_not_wired": [(B, "SECCOMP_INSTALL = install_seccomp ", "SECCOMP_INSTALL = None ")],
+    # ---- S2b review fixes: group SIGIO owner (fcntl/ioctl) and the generator's strict definition lines
+    "o01_setown_sign_unchecked": [(SC, "                (BPF_JEQ_K, 0, 2, F_SETOWN),\n                (BPF_LD_W_ABS, 0, 0, off_arg_lo(2)),\n                (BPF_JGE_K, 1, 0, SIGN_BIT),",
+                                   "                (BPF_JEQ_K, 0, 2, F_SETOWN),\n                (BPF_LD_W_ABS, 0, 0, off_arg_lo(2)),\n                (BPF_JGT_K, 1, 0, 0xFFFFFFFF),")],
+    "o02_setown_ex_allowed": [(SC, "                (BPF_JEQ_K, 4, 0, F_SETOWN_EX),", "                (BPF_JEQ_K, 4, 0, 0xFFFF),")],
+    "o03_fiosetown_unchecked": [(SC, "                (BPF_JEQ_K, 2, 0, FIOSETOWN),", "                (BPF_JEQ_K, 2, 0, TIOCSTI),")],
+    "o04_siocspgrp_unchecked": [(SC, "                (BPF_JEQ_K, 1, 0, SIOCSPGRP),", "                (BPF_JEQ_K, 1, 0, TIOCSTI),")],
+    "o05_setown_owner_high_word": [(SC, "                (BPF_LD_W_ABS, 0, 0, off_arg_lo(2)),\n                (BPF_JGE_K, 1, 0, SIGN_BIT),", "                (BPF_LD_W_ABS, 0, 0, off_arg_lo(2) + 4),\n                (BPF_JGE_K, 1, 0, SIGN_BIT),")],
+    "o06_fcntl_unfiltered": [(SC, '    ("F1", "arg:fcntl", ("fcntl",)),', '    ("F1", ALLOW, ("fcntl",)),')],
+    "g01_bad_define_line_skipped": [(G, "            if _ANY_DEF.match(line.strip()):", "            if False:")],
     "b19_filter_installed_before_landlock": [(B, '        _landlock(grants, abi)\n        stage = "caps"', '        stage = "seccomp"\n        if SECCOMP_INSTALL is not None:\n            SECCOMP_INSTALL()\n        _landlock(grants, abi)\n        stage = "caps"')],
 }
 # Expected survivors, each with the reason it cannot change observable behaviour (B13-S1-DECISIONS.md "S1b results").
@@ -239,7 +249,7 @@ def one(mid, src, base):
                 return "%s BADPATCH count=%d (%s)" % (mid, text.count(old), f)
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text.replace(old, new))
-        runner = any(f in (B, SC) for f, _o, _n in M[mid])
+        runner = any(f in (B, SC, G) for f, _o, _n in M[mid])
         env = dict(os.environ, BSH_RACE_N=os.environ.get("BSH_RACE_N", "200"))         # the race test at N=200 per mutant (N=2000 in make test)
         r = subprocess.run([sys.executable, "-m", "unittest"] + (MODS_RUNNER if runner else MODS), cwd=dst, capture_output=True, text=True,
                            timeout=1800, env=env, stdin=subprocess.DEVNULL)

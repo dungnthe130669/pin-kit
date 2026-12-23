@@ -1,8 +1,9 @@
 # B13 S2b decisions: the seccomp filter of the tier-L runner (0.25.22). The runner STAYS DISABLED
 
-**Status: beta. Same-family evidence only.** The design (a private proposal, `B13-BOUNDED-EXECUTOR.md` v4, section 5.5 and stage S2b of
-its section 8.2) and this implementation are both by an Opus-family model; no other vendor has reviewed either, and no cross-vendor
-review of S2a or S2b has happened. Nothing here claims a "sandbox", that anything is "secure", "stable" or "converged", or that running
+**Status: beta.** The design (a private proposal, `B13-BOUNDED-EXECUTOR.md` v4, section 5.5 and stage S2b of its section 8.2) and this
+implementation are both by an Opus-family model. **One code review by another vendor's model (GPT family) covered the S2b diff up to
+7a1e184 only** (no HIGH, no MEDIUM, three LOW findings); the fixes for those findings (E9) are NOT covered by that review, and S2a has
+had no cross-vendor review. Nothing here claims a "sandbox", that anything is "secure", "stable" or "converged", or that running
 code under the runner is safe. **The runner is still disabled for agents**: `bsh.ENABLED` stays `False`, `bsh.run()` refuses every call
 (`reason: disabled`) even though the filter is now wired at `SECCOMP_INSTALL`; no MCP tool, loop or executor imports the runner;
 `build_test` is always refused. Filter behaviour is verified only on the reference host's kernel (the 6.8 series named in the S2a
@@ -44,7 +45,7 @@ tests and a probe command here, not by the runner at start).
   not named by a deny/arg row is X1, listed by name. `tkill` is S3 (allow), as the design's S3 row says. One row id can hold two
   entries when its members have different actions: P1 = `clone` (argument rule) + `fork`, `vfork` (allow).
 - Count on the pinned table (0..461): 373 assigned + 89 unassigned (X2); X1 155 names, F1 56, K2 25, M4 21, K3 13, I1 12, N3b 11,
-  M1 10, the rest smaller; 10 syscalls have an argument rule.
+  M1 10, the rest smaller; 11 syscalls have an argument rule (`fcntl` added by the review fix, E9).
 
 ## E3. BPF layout (one filter, one code path)
 
@@ -72,7 +73,9 @@ N  ret ERRNO(ENOSYS)               X2: every number above the table max
   argument block ends in a `ret` on every path (asserted by the builder: a block may not fall through).
   - N2 `socketpair`: `ld arg0; jeq AF_UNIX else EPERM; ld arg1; and ~(SOCK_NONBLOCK|SOCK_CLOEXEC); jeq SOCK_STREAM -> ALLOW; jeq
     SOCK_SEQPACKET -> ALLOW; ret EPERM`.
-  - F2 `ioctl`: `ld arg1; jeq TIOCSTI -> EPERM; jeq TIOCLINUX -> EPERM; ret ALLOW`.
+  - F2 `ioctl`: `ld arg1; jeq TIOCSTI / TIOCLINUX / FIOSETOWN / SIOCSPGRP -> EPERM; ret ALLOW` (the last two: review fix, E9).
+  - F1 `fcntl` (review fix, E9): `ld arg1; jeq F_SETOWN_EX -> EPERM; jeq F_SETOWN else ALLOW; ld arg2; jge 0x80000000 -> EPERM; ret
+    ALLOW`.
   - P1 `clone`: `ld arg0; jset NEWNS|NEWCGROUP|NEWUTS|NEWIPC|NEWUSER|NEWPID|NEWNET -> EPERM; ret ALLOW`.
   - S1 `kill`, `rt_sigqueueinfo`: `ld arg0; jge 0x80000000 -> EPERM; ret ALLOW`.
   - S2 `tgkill`, `rt_tgsigqueueinfo`: `ld arg0; jeq 0 -> EPERM; jge 0x80000000 -> EPERM; ret ALLOW`.
@@ -81,7 +84,7 @@ N  ret ERRNO(ENOSYS)               X2: every number above the table max
     jeq 0 -> ALLOW; ret EPERM`.
 - Actions: `SECCOMP_RET_ALLOW`, `SECCOMP_RET_ERRNO | EPERM`, `SECCOMP_RET_ERRNO | ENOSYS` (clone3 and X2), `SECCOMP_RET_KILL_PROCESS`
   (A1, A2 only). No TRACE, USER_NOTIF or LOG.
-- Size: 262 instructions on the pinned table (limit 4096); the worst path is linear in the number of runs (the highest numbers pass
+- Size: 272 instructions on the pinned table (limit 4096); the worst path is linear in the number of runs (the highest numbers pass
   about 90 range compares). The kernel's constant-action cache (5.11+) evaluates the filter per number once for syscalls whose result does not depend on
   arguments, so the linear chain costs nothing for them after the first call.
 
@@ -149,6 +152,30 @@ N  ret ERRNO(ENOSYS)               X2: every number above the table max
   test's own 127.0.0.1 / pathname / abstract sockets; signals use signal 0 or target the test's own sentinel; non-creating forms for
   SysV IPC / mqueue / keyrings so a mutant cannot leave a segment behind.
 
+## E9. Review fixes (after the cross-vendor review of 7a1e184; these fixes are NOT reviewed by it)
+
+1. **Group-directed signals through async I/O ownership (deliberate TIGHTENING of the design's F1 and F2 rows).** 5.5 allows `fcntl`
+   (F1) and every `ioctl` except `TIOCSTI`/`TIOCLINUX` (F2). An owner set with `fcntl(fd, F_SETOWN, -pgid)` makes SIGIO/SIGURG go to a
+   whole process group, which S1 forbids for `kill`. Now, consistent with S1:
+   - `fcntl` `F_SETOWN` with a negative owner (signed low word of arg2; the kernel uses `(int)arg`) -> EPERM;
+   - `fcntl` `F_SETOWN_EX` -> EPERM whatever it points to (a pointer argument is decided whole);
+   - `ioctl` `FIOSETOWN` and `SIOCSPGRP` -> EPERM (both take a pointer to the owner and work on the allowed AF_UNIX pair fds);
+   - every other `fcntl`/`ioctl` command behaves as before (`F_GETOWN`, `F_SETFL` incl. `O_ASYNC`, `FIOGETOWN`, `FIOASYNC`, ...).
+   Checked and NOT changed: `F_SETOWN` with a positive pid (the positive-pid residual, S3/AUT-74, unchanged: such an owner can still
+   receive SIGIO); `F_SETSIG` (chooses the signal, not the target); `O_ASYNC`/`FIOASYNC` (deliver to the owner already set; without an
+   owner nothing is sent); `F_NOTIFY` and `F_SETLEASE` (the kernel sets the owner to the calling process itself); `TIOCSPGRP` (needs a
+   controlling terminal; the child has none after `setsid` and no tty is granted); `timer_create` with `SIGEV_THREAD_ID` (the kernel
+   accepts only threads of the caller's own process); `kill(0, sig)` (allowed by S1: the child's own new process group);
+   `mq_notify`/io_uring (already denied); there is no `fcntl64` on x86_64. Tests: offline interpreter grid (commands x owners incl.
+   high-word garbage), and live cases with the no-filter control: `F_SETOWN -pgrp` (and with high-word garbage), `F_SETOWN_EX`,
+   `FIOSETOWN`, `SIOCSPGRP` EPERM vs ok; `sigio_to_group` EPERM vs `sigio:1` (SIGIO delivered to the probe sub-fork's own one-member
+   group); allowed forms unchanged. Mutants o01-o06.
+2. **`scripts/gen_seccomp_table.py`** refused unusual values but skipped a `#define __NR_...` line that did not match the strict form
+   (`#define __NR_write (1 + 0)`, `#  define __NR_x 1`, no value): such a line now fails the generation (exit 2). The checked-in table
+   regenerates byte-identical (`--check`: matches). Mutant g01.
+3. **The install test** required exactly one filter in the exec'd program; it now requires the test process's own `Seccomp_filters`
+   count + 1, so a test run under an inherited filter still passes when the runner adds exactly one.
+
 ## E8. The simpler alternatives rejected
 
 - **libseccomp / python-seccomp:** not stdlib, not installed, and would hide the program the review must read. Rejected (stdlib only).
@@ -168,6 +195,7 @@ N  ret ERRNO(ENOSYS)               X2: every number above the table max
 - **S3 Availability cost unmeasured:** sockets, `chmod` by path, inotify, SysV IPC, mqueue, keyrings, io_uring and `clone3` (ENOSYS,
   glibc falls back) are denied for every allowed program (AUT-76).
 - **S4 Test 22, probe 6 and the F2 case run reduced forms** (E6 items 6, 8, 10) (AUT-76).
+- **S6 Positive-pid async I/O owners** (`F_SETOWN` with a pid > 0) stay allowed, like positive-pid `kill` (E9; AUT-74).
 - **S5 The runner does not run the 5.3 start-up probe itself;** the probe items run as tests and as `tests/test_bsh_seccomp.py --probe`
   (AUT-76). The runner stays disabled until an independent review (AUT-73).
 
@@ -177,7 +205,8 @@ N  ret ERRNO(ENOSYS)               X2: every number above the table max
 - That X1 contains nothing that reaches outside the child in a way 5.5 meant to deny; the table was reviewed by the same model family.
 - The full io_uring SQE path of P4 under the filter; a real inherited ring fd.
 - Behaviour with real models or a real executor (nothing is wired; the runner stays disabled).
-- An independent (other-vendor) review of S2a or S2b: none.
+- An independent (other-vendor) review of S2a: none. Of S2b: one GPT-family code review of the diff up to 7a1e184 only; the E9 fixes
+  are NOT covered by it.
 
 ## Results
 

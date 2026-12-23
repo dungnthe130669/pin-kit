@@ -41,6 +41,8 @@ AF_UNIX = 1
 SOCK_STREAM, SOCK_SEQPACKET = 1, 5
 SOCK_NONBLOCK, SOCK_CLOEXEC = 0o4000, 0o2000000
 TIOCSTI, TIOCLINUX = 0x5412, 0x541C
+FIOSETOWN, SIOCSPGRP = 0x8901, 0x8902          # set the SIGIO/SIGURG owner of a socket through a pointer (decided whole)
+F_SETOWN, F_SETOWN_EX = 8, 15
 CLONE_NEW_MASK = 0x00020000 | 0x02000000 | 0x04000000 | 0x08000000 | 0x10000000 | 0x20000000 | 0x40000000   # NS CGROUP UTS IPC USER PID NET
 PRIO_PROCESS, IOPRIO_WHO_PROCESS = 0, 1
 SIGN_BIT = 0x80000000
@@ -71,8 +73,9 @@ CLASSES = (
                    "pwritev", "pwritev2", "close", "close_range", "lseek", "getdents", "getdents64", "mkdir", "mkdirat", "rmdir", "rename",
                    "renameat", "renameat2", "link", "linkat", "unlink", "unlinkat", "symlink", "symlinkat", "truncate", "ftruncate", "mknod",
                    "mknodat", "fsync", "fdatasync", "sync", "syncfs", "sync_file_range", "sendfile", "splice", "tee", "vmsplice",
-                   "copy_file_range", "fallocate", "fadvise64", "readahead", "flock", "fcntl", "dup", "dup2", "dup3", "pipe", "pipe2",
+                   "copy_file_range", "fallocate", "fadvise64", "readahead", "flock", "dup", "dup2", "dup3", "pipe", "pipe2",
                    "memfd_create")),
+    ("F1", "arg:fcntl", ("fcntl",)),          # review fix: a group SIGIO owner is denied (F1 tightened, decisions E9)
     ("F2", "arg:ioctl", ("ioctl",)),
     ("F3", DENY, ("inotify_init", "inotify_init1", "inotify_add_watch", "inotify_rm_watch", "fanotify_init", "fanotify_mark")),
     ("P1", "arg:clone", ("clone",)),
@@ -139,10 +142,19 @@ def arg_block(kind):
                 (BPF_JEQ_K, 2, 0, SOCK_STREAM),
                 (BPF_JEQ_K, 1, 0, SOCK_SEQPACKET),
                 R(DENY), R(ALLOW)]
-    if kind == "ioctl":             # F2: cmd (arg1) TIOCSTI / TIOCLINUX -> EPERM
+    if kind == "ioctl":             # F2: cmd (arg1) TIOCSTI / TIOCLINUX; review fix: FIOSETOWN / SIOCSPGRP -> EPERM
         return [(BPF_LD_W_ABS, 0, 0, off_arg_lo(1)),
-                (BPF_JEQ_K, 2, 0, TIOCSTI),
-                (BPF_JEQ_K, 1, 0, TIOCLINUX),
+                (BPF_JEQ_K, 4, 0, TIOCSTI),
+                (BPF_JEQ_K, 3, 0, TIOCLINUX),
+                (BPF_JEQ_K, 2, 0, FIOSETOWN),
+                (BPF_JEQ_K, 1, 0, SIOCSPGRP),
+                R(ALLOW), R(DENY)]
+    if kind == "fcntl":             # review fix, consistent with S1: F_SETOWN_EX (pointer) and F_SETOWN with owner < 0 -> EPERM
+        return [(BPF_LD_W_ABS, 0, 0, off_arg_lo(1)),
+                (BPF_JEQ_K, 4, 0, F_SETOWN_EX),
+                (BPF_JEQ_K, 0, 2, F_SETOWN),
+                (BPF_LD_W_ABS, 0, 0, off_arg_lo(2)),
+                (BPF_JGE_K, 1, 0, SIGN_BIT),
                 R(ALLOW), R(DENY)]
     if kind == "clone":             # P1: any CLONE_NEW* bit of arg0 -> EPERM
         return [(BPF_LD_W_ABS, 0, 0, off_arg_lo(0)),

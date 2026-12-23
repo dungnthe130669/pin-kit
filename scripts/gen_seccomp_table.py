@@ -3,13 +3,15 @@
 
 Usage: scripts/gen_seccomp_table.py HEADER [--source TEXT] (--out FILE | --check FILE)
 
-HEADER is an x86_64 `asm/unistd_64.h` (Linux UAPI). Only `#define __NR_<name> <decimal>` lines are read; a duplicate name or number, a
-negative or non-decimal value, or no entry at all is refused (exit 2). The output is byte-deterministic: one `[nr, "name"]` per line,
+HEADER is an x86_64 `asm/unistd_64.h` (Linux UAPI). Only `#define __NR_<name> <decimal>` lines are read; any other `#define __NR_` line
+(an expression, extra spacing in the directive, a missing value), a duplicate name or number, a negative or non-decimal value, or no
+entry at all is refused (exit 2), never skipped. The output is byte-deterministic: one `[nr, "name"]` per line,
 sorted by number. `--check FILE` exits 1 when FILE differs from what HEADER would generate. The table is reviewed as code; its sha256
 is the filter's `seccomp_rev`. Reads only the header; writes only --out."""
 import json, re, sys
 
 _DEF = re.compile(r"#define\s+__NR_([A-Za-z0-9_]+)\s+(\S+)\s*$")
+_ANY_DEF = re.compile(r"#\s*define\s+__NR_")          # every such line must have the strict form above, else refused
 _NAME = re.compile(r"[a-z_][a-z0-9_]{0,63}\Z")
 
 
@@ -23,6 +25,8 @@ def parse_header(text):
     for line in text.splitlines():
         m = _DEF.match(line.strip())
         if not m:
+            if _ANY_DEF.match(line.strip()):
+                raise TableError("unsupported definition line: %s" % line.strip()[:80])
             continue
         name, val = m.group(1), m.group(2)
         if not _NAME.match(name) or not re.fullmatch(r"[0-9]{1,4}", val):
