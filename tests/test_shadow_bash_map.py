@@ -451,8 +451,8 @@ class Document(unittest.TestCase):
             # the mapper's own calls are re-rooted: the planted file is never reached
             r = classify("cat " + real, cwd=os.path.dirname(real))
             head = sr.replay([transcript(("head " + real,), cwd=os.path.dirname(real))], bash_coverage=True)
-            # PRE-EXISTING replay behaviour, without the mapper: a raw `cat` is an exec profile, so production binds (opens) the file
-            # named in the command text, which is never re-rooted. The call parks gate_error and so is outside the population
+            # a raw `cat` is an exec profile whose command text is never re-rooted: before AUT-77 production opened the named file and
+            # the call parked gate_error (outside the population); the content guard makes it absent, so the call is in the population
             cat = sr.replay([transcript(("cat " + real,), cwd=os.path.dirname(real))], bash_coverage=True)
         finally:
             os.chmod(real, 0o600)
@@ -460,8 +460,7 @@ class Document(unittest.TestCase):
         head = head["bash_coverage"]["profiles"]["code"]
         self.assertEqual((head["e_by_reason"]["gate_error"], head["by_class"]["B"]), (0, 1))
         cat = cat["bash_coverage"]["profiles"]["code"]
-        if os.geteuid():                               # root ignores the file mode
-            self.assertEqual((cat["population"], cat["not_in_population"]), (0, 1))
+        self.assertEqual((cat["population"], cat["not_in_population"]), (1, 0))
         # the host's global git config is read by production. A flagging key (G4) only flags a path inside a repository found on disk, and
         # a path-only replay has none, so the unit stays A; a bare program name (`foo`) flags nothing at all. Pinned here: the spec
         # expected permission_edit for `core.pager = foo`

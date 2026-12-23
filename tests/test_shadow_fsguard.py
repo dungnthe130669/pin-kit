@@ -257,29 +257,35 @@ _CHILD = textwrap.dedent("""
     doc = sr.replay([sys.argv[2]], agent_config_dir=".claude", bash_coverage=True)
     cov = doc["bash_coverage"]["profiles"]
     print(json.dumps({"calls": sorted({d["calls"] for d in doc["profiles"].values()}),
-                      "gate_error": sum(d["gate_error"] for d in doc["profiles"].values()),
-                      "mapper_gate_error": sum(c["e_by_reason"]["gate_error"] for c in cov.values())}))
+                      "reasons": {p: d["by_reason_code"] for p, d in doc["profiles"].items()},
+                      "causes": {p: d["gate_error_causes"] for p, d in doc["profiles"].items()},
+                      "mapper": {p: [c["by_class"], c["e_by_reason"]] for p, c in cov.items()}}))
 """)
 
 
 class NoLoop(unittest.TestCase):
     """A leading `//` keeps production's parent walk in autonomy_policy._bsh_created from ever reaching "/" (normpath keeps `//`): the
     live gate loops on such a bounded-shell call (reported, not changed here). The replay must finish: it collapses a leading `//` in the
-    bounded-shell argv and cwd it hands to production. Run in a child with a 1 GiB address-space limit and a timeout; on the tree
-    before the fix the loop ends in MemoryError, which production parks as gate_error."""
+    bounded-shell argv and cwd it hands to production, so the counts equal those of the same calls written with one `/`. Each replay
+    runs in a child with a 1 GiB address-space limit and a timeout; on the tree before the fix the loop ends in MemoryError, which
+    production parks as gate_error."""
 
     def test_05_double_slash_operand_and_cwd_finish(self):
-        p = "/" + S["p"]
-        d = transcript([("Bash", {"command": "mkdir " + p + "/d/new"}, "/srv/w/proj"),
-                        ("Bash", {"command": "cd " + p + " && mkdir new"}, "/srv/w/proj"),
-                        ("mcp__kit__bsh", {"profile": "write_worktree", "argv": ["mkdir", p + "/new"]}, "/srv/w/proj"),
-                        ("mcp__kit__bsh", {"profile": "write_worktree", "argv": ["mkdir", "new"], "cwd": p}, "/srv/w/proj")])
-        try:
-            r = subprocess.run([sys.executable, "-c", _CHILD, KIT, d], capture_output=True, text=True, timeout=120)
-        except subprocess.TimeoutExpired:
-            self.fail("the replay did not finish within 120 s")
-        self.assertEqual(r.returncode, 0, r.stderr[-400:])
-        self.assertEqual(json.loads(r.stdout), {"calls": [4], "gate_error": 0, "mapper_gate_error": 0})   # a MemoryError parks gate_error
+        out = {}
+        for pre in ("/", "//"):
+            p = pre + S["p"].lstrip("/")
+            d = transcript([("Bash", {"command": "mkdir " + p + "/d/new"}, "/srv/w/proj"),
+                            ("Bash", {"command": "cd " + p + " && mkdir new"}, "/srv/w/proj"),
+                            ("mcp__kit__bsh", {"profile": "write_worktree", "argv": ["mkdir", p + "/new"]}, "/srv/w/proj"),
+                            ("mcp__kit__bsh", {"profile": "write_worktree", "argv": ["mkdir", "new"], "cwd": p}, "/srv/w/proj")])
+            try:
+                r = subprocess.run([sys.executable, "-c", _CHILD, KIT, d], capture_output=True, text=True, timeout=120)
+            except subprocess.TimeoutExpired:
+                self.fail("the replay did not finish within 120 s")
+            self.assertEqual(r.returncode, 0, r.stderr[-400:])
+            out[pre] = json.loads(r.stdout)
+        self.assertEqual(out["/"]["calls"], [4])
+        self.assertEqual(out["//"], out["/"])            # on the tree before the fix: MemoryError -> more gate_error
 
 
 class LiveGateUnchanged(unittest.TestCase):

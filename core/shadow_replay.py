@@ -3,7 +3,10 @@
 Reads agent-session transcript JSONL (read-only), re-roots every absolute path under an empty temp root (path-only rebase, S2), decides each
 de-duplicated tool_use with PRODUCTION `autonomy_gate.gate()` once per grant profile against throwaway temp logs (S3, S5), and returns
 AGGREGATE COUNTS over closed label sets only (S6): no message text, tool input, path, session/agent id, MCP server name or date beyond the
-`corpus` header the operator asked for. No classification logic lives here. Nothing is executed and nothing but the temp root is written."""
+`corpus` header the operator asked for. No classification logic lives here. Nothing is executed and nothing but the temp root is written.
+Every decision runs inside the content guard (core/shadow_fsguard.py, AUT-77): production sees only an allowlist (the temp root, the host's
+system/global git config files, the exec profiles' fixed executables, the kit's schemas and data), so no file or directory a transcript
+names is opened, listed or read, whatever the path form."""
 import contextlib
 import fnmatch
 import hashlib
@@ -18,7 +21,7 @@ import sys
 import tempfile
 import time
 
-from core import autonomy_gate, autonomy_policy as pol, decision_log, evidence_store, safety
+from core import autonomy_gate, autonomy_policy as pol, decision_log, evidence_store, safety, shadow_fsguard
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHEMA = "kit-shadow-replay/1"
@@ -242,6 +245,13 @@ def rebase(p, fs):
     return p
 
 
+def one_root(v):
+    """AUT-77: a leading `//` collapsed to `/` (the same directory on Linux). normpath keeps a leading `//`, and production's parent walk in
+    autonomy_policy._bsh_created never reaches "/" from it (the live gate loops on such a bounded-shell call; reported, not changed here),
+    so the replay hands production every bounded-shell argv item and cwd in this form."""
+    return "/" + v.lstrip("/") if isinstance(v, str) and v.startswith("//") else v
+
+
 def _home_of(cwd):
     m = re.match(r"^(/(?:home|Users)/[^/]+|/root)(/|$)", cwd or "")
     return m.group(1) if m else None
@@ -252,6 +262,10 @@ def map_call(tu, goal, cwd, fs):
     args = tu.get("input")
     if isinstance(args, dict):
         args = {k: (rebase(v, fs) if k in PATH_KEYS else v) for k, v in args.items()}
+        if isinstance(args.get("argv"), list):
+            args["argv"] = [one_root(w) for w in args["argv"]]
+        if "cwd" in args:
+            args["cwd"] = one_root(args["cwd"])
     else:
         args = {}
     return {"goal_id": goal, "tool": tu.get("name"), "args": args, "cwd": rebase(cwd, fs) if isinstance(cwd, str) and cwd else fs}
@@ -411,6 +425,24 @@ def _no_durability(active):
          evidence_store.os, evidence_store.item_errors) = saved
 
 
+last_guard_stats = {}          # the last replay's content guard counts (refused / blocked / unknown): tests and diagnostics only
+
+
+@contextlib.contextmanager
+def _content_guard(tmp, reg, classification_only):
+    """AUT-77: the content guard for one replay (core/shadow_fsguard.py), always uninstalled. With --no-classification-only the gate's own
+    deployment check (host installation facts, no transcript input) runs with the guard off, as a live gate runs it."""
+    from core import shadow_bash_map  # noqa: F401 - imported lazily by _bash_cov_add; loaded here so no import happens inside a phase
+    g = shadow_fsguard.Guard(tmp, os.path.join(tmp, "fs"), reg)
+    g.install(suspend=() if classification_only else ((pol, "deployment_check"),))
+    try:
+        yield g
+    finally:
+        g.uninstall()
+        last_guard_stats.clear()
+        last_guard_stats.update(g.stats())
+
+
 def replay(dirs, profiles=PROFILES, max_files=2000, max_calls=200000, max_seconds=600, observe=None, agent_config_dir=None,
            classification_only=True, since=None, until=None, fsync=False, progress_every=0, progress_out=None, extra_read_roots=(),
            bash_coverage=False):
@@ -428,9 +460,9 @@ def replay(dirs, profiles=PROFILES, max_files=2000, max_calls=200000, max_second
     ep = reg["exec_profiles"]
     tmp = tempfile.mkdtemp(prefix="kit-shadow-")
     try:
-        with _skip_deployment_check(classification_only), _no_durability(not fsync):
+        with _skip_deployment_check(classification_only), _no_durability(not fsync), _content_guard(tmp, reg, classification_only) as guard:
             doc = _replay(dirs, tuple(profiles), max_files, max_calls, max_seconds, observe, t0, reg, ep, tmp, agent_config_dir,
-                          (since, until), (progress_every or 0), progress_out, extra_read_roots, bash_coverage)
+                          (since, until), (progress_every or 0), progress_out, extra_read_roots, bash_coverage, guard)
         doc["classification_only"] = bool(classification_only)
         doc["fsync"] = bool(fsync)
         return doc
@@ -438,7 +470,8 @@ def replay(dirs, profiles=PROFILES, max_files=2000, max_calls=200000, max_second
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _replay(dirs, profiles, max_files, max_calls, max_seconds, observe, t0, reg, ep, tmp, cfgdir, win=(None, None), prog=0, prog_out=None, extra=(), bash_coverage=False):
+def _replay(dirs, profiles, max_files, max_calls, max_seconds, observe, t0, reg, ep, tmp, cfgdir, win=(None, None), prog=0, prog_out=None, extra=(), bash_coverage=False, guard=None):
+    phase = guard.phase if guard is not None else contextlib.nullcontext
     fs = os.path.join(tmp, "fs")                # never created: every target is absent to decide()
     files = _hash_files(dirs)
     corpus = {"transcript_dirs": list(dirs), "date_min": UNAVAILABLE, "date_max": UNAVAILABLE, "files_seen": len(files), "files_read": 0,
@@ -568,12 +601,14 @@ def _replay(dirs, profiles, max_files, max_calls, max_seconds, observe, t0, reg,
                         continue
                     if uid is not None:
                         s["seen"].add(uid)
-                    _one(b, d, s, ts, dstr, corpus, tools, mapping, bash, hours, sess_hour, prof, profiles, reg, ep, tmp, fs, anchors, observe, cfgdir, cbt, tick, prog, rcm, extra, bcov)
+                    with phase():                  # AUT-77: production sees only the allowlist while it decides
+                        _one(b, d, s, ts, dstr, corpus, tools, mapping, bash, hours, sess_hour, prof, profiles, reg, ep, tmp, fs, anchors, observe, cfgdir, cbt, tick, prog, rcm, extra, bcov)
     for sid, s in sessions.items():
         if s["calls"]:
             corpus["sessions_with_calls"] += 1
-    for p in profiles:
-        _verify_chains(prof[p], p, sessions, tmp, anchors[p])
+    with phase():
+        for p in profiles:
+            _verify_chains(prof[p], p, sessions, tmp, anchors[p])
     if dmin:
         corpus["date_min"], corpus["date_max"] = dmin, dmax
     known = set(sessions) | nr_sids

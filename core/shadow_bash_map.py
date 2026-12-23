@@ -192,7 +192,7 @@ def _segment(words, env, cd):
     for prof in BSH_PROFILES_MAPPED:                       # A: the executable sets are disjoint, so at most one profile is tried
         if name not in pol.BSH_EXECUTABLES[prof]:
             continue
-        args = {"profile": prof, "argv": words}
+        args = {"profile": prof, "argv": [sr.one_root(w) for w in words]}     # AUT-77: a leading `//` loops production
         if cd is not None:
             if not cd.startswith("/"):
                 args["cwd"] = cd
