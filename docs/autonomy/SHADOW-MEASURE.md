@@ -126,7 +126,7 @@ One JSON document (`schema: "kit-shadow-replay/1"`), aggregate counts only:
 | `kpi` | section 4 values; anything not computable is the string `UNAVAILABLE` (P10), never 0 |
 
 Never in the output: tool inputs, file contents, prompt or result text, paths, session ids, agent ids, MCP server names, dates,
-hostnames, user names. Labels come only from closed sets or short hashes. No cell is suppressed for small counts (aggregates over a
+hostnames, user names. Labels come only from closed sets or short hashes, with ONE exception: `mapping.<tool>.unknown_key_names` above carries input key names taken from the transcript (built-in tools only, `^[a-z_]{1,32}$`), so read that field before sharing a document. No cell is suppressed for small counts (aggregates over a
 whole corpus carry no per-call trace); if the owner wants a minimum cell size, it is a flag, default off.
 
 Budgets: `--max-files` (default 2000), `--max-calls` (default 200000), `--max-seconds` (default 600). Hitting one stops reading,
@@ -474,7 +474,7 @@ unchanged. Code: `core/shadow_bash_map.py` (lexer, translators, classes) called 
 - **Earlier replays of real data** (before this guard) may have opened, hashed and credential-scanned files named in the recorded
   commands (raw `cat`/`wc` and other exec-profile commands, `..` paths that left the empty root, mapped operands), and their throwaway
   logs in the deleted temp root may have held those hashes. The output document is built from closed label sets with zeros and asserted
-  sums (tests/test_shadow_replay.py), so only closed labels and counts reached it; an unreadable file changed the counts (`gate_error`).
+  sums (tests/test_shadow_replay.py): file contents and hashes have no field there (`unknown_key_names`, section 3, holds key names only); an unreadable file changed the counts (`gate_error`).
   Not re-checked against any real run here.
 - **It cannot support:** enabling the runner, any claim about a gated agent (the transcripts come from an ungated harness), thresholds, or
   a per-repository refusal share. It does NOT close AUT-75. Needs the approvals of 6.3 before any real data.
