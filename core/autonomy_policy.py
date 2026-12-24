@@ -1817,7 +1817,7 @@ def _bsh_created(m, cwd_lex, cwd_real):
         return out
     for p in m["operands"]:
         for f in forms(p):
-            while f not in ("/", ""):
+            while f != os.path.dirname(f):          # AUT-78: the dirname fixed point ("/", "//" or "")
                 out.append((f, True))
                 f = os.path.dirname(f)
     return out

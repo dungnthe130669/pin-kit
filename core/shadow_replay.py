@@ -246,9 +246,8 @@ def rebase(p, fs):
 
 
 def one_root(v):
-    """AUT-77: a leading `//` collapsed to `/` (the same directory on Linux). normpath keeps a leading `//`, and production's parent walk in
-    autonomy_policy._bsh_created never reaches "/" from it (the live gate loops on such a bounded-shell call; reported, not changed here),
-    so the replay hands production every bounded-shell argv item and cwd in this form."""
+    """AUT-77: a leading `//` collapsed to `/` (the same directory on Linux). normpath keeps a leading `//`, so the replay hands
+    production every bounded-shell argv item and cwd in this form (production's parent walks end on `//` since AUT-78)."""
     return "/" + v.lstrip("/") if isinstance(v, str) and v.startswith("//") else v
 
 

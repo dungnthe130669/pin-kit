@@ -463,10 +463,11 @@ unchanged. Code: `core/shadow_bash_map.py` (lexer, translators, classes) called 
   prefix. A transcript path that IS one of those parents gets its real metadata (exists, is a directory, owner and mode), so its
   classification can differ from an absent path's; no listing, no file content and no path below it is reached. `pwd`/`grp` lookups for
   the replay's own fixed uid read host account data, never a transcript path.
-- **A leading `//`** (in a bounded-shell argv item or cwd, raw or mapped) is collapsed to `/` before production sees it: `normpath` keeps a
-  leading `//` and production's parent walk in `autonomy_policy._bsh_created` never reaches `/` from it, so such a call grew without
-  bound (it is a live-gate behaviour too: BACKLOG AUT-78; the gate is not changed here). The counts equal those of the same call with
-  one `/` (test_05).
+- **A leading `//`** (in a bounded-shell argv item or cwd, raw or mapped) is collapsed to `/` before production sees it, so the counts
+  equal those of the same call with one `/` (test_05). `normpath` keeps a leading `//`; before AUT-78 production's parent walk in
+  `autonomy_policy._bsh_created` never reached `/` from it and such a call grew without bound, in the live gate too. The walk now ends at
+  the `dirname` fixed point. The gate itself does not collapse the prefix: a `//` form is lexically outside the roots there, so it is
+  decided the same as or more strictly than the `/` form (tests/test_slash_prefix.py).
 - **Counts on the synthetic fixtures** are unchanged (the three shadow fixtures with this flag give the document recorded before the
   guard, `tests/fixtures/shadow-pre-aut77-document.json`), except where a real file was opened before: a raw `cat` of an unreadable
   planted file used to park `gate_error` (outside the population) and is now an absent target in the population (T28).

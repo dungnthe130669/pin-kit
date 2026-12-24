@@ -283,11 +283,10 @@ _CHILD = textwrap.dedent("""
 
 
 class NoLoop(unittest.TestCase):
-    """A leading `//` keeps production's parent walk in autonomy_policy._bsh_created from ever reaching "/" (normpath keeps `//`): the
-    live gate loops on such a bounded-shell call (reported, not changed here). The replay must finish: it collapses a leading `//` in the
-    bounded-shell argv and cwd it hands to production, so the counts equal those of the same calls written with one `/`. Each replay
-    runs in a child with a 1 GiB address-space limit and a timeout; on the tree before the fix the loop ends in MemoryError, which
-    production parks as gate_error."""
+    """A leading `//` (normpath keeps it) kept production's parent walk in autonomy_policy._bsh_created from ever reaching "/" (fixed
+    in the gate by AUT-78, tests/test_slash_prefix.py). The replay collapses a leading `//` in the bounded-shell argv and cwd it hands to
+    production, so the counts equal those of the same calls written with one `/`. Each replay runs in a child with a 1 GiB
+    address-space limit and a timeout."""
 
     def test_05_double_slash_operand_and_cwd_finish(self):
         out = {}

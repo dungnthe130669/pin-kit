@@ -286,7 +286,7 @@ def repo_for(cwd, workdir):
     repo_mismatch, repo_unreadable)."""
     d = cwd
     while not os.path.lexists(os.path.join(d, ".git")):
-        if d == "/":
+        if os.path.dirname(d) == d:                     # AUT-78: the dirname fixed point ("/" or "//")
             raise Refused("no_repository")
         d = os.path.dirname(d)
     top, dot = d, os.path.join(d, ".git")
