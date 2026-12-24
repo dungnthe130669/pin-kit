@@ -24,11 +24,14 @@ The autonomy core is not changed and has no switch: the replay installs this for
 import builtins
 import contextlib
 import errno
+import grp  # noqa: F401 - imported lazily by production (see the note above the refused events); loaded here, not inside a phase
 import os
 import posixpath
+import pwd  # noqa: F401
 import sys
 
 from core import gitdir
+from core import secrets  # noqa: F401
 
 RW, READ, TRAVERSE = "rw", "read", "traverse"
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -36,9 +39,12 @@ READ_PREFIXES = (os.path.join(KIT, "schemas"), os.path.join(KIT, "core", "data")
 # os attributes passed through unchanged: operations on descriptors the guarded open already checked, identity, constants
 OS_PASS = frozenset(("fstat", "read", "pread", "write", "fsync", "ftruncate", "fdopen", "getcwd", "geteuid", "getuid", "getgid",
                      "getegid", "getgrouplist", "environ", "devnull", "sep", "strerror", "fspath", "fsencode", "fsdecode"))
-_META = ("stat", "lstat", "access", "listxattr", "readlink")
-_WRITE1 = ("makedirs", "mkdir", "chmod", "unlink", "remove", "rmdir")
-_WRITE2 = ("rename", "replace", "link")
+# the real calls behind the guarded names (looked up when called): metadata, one-path writes, two-path writes
+_META = {"stat": lambda: os.stat, "lstat": lambda: os.lstat, "access": lambda: os.access, "listxattr": lambda: os.listxattr,
+         "readlink": lambda: os.readlink}
+_WRITE1 = {"makedirs": lambda: os.makedirs, "mkdir": lambda: os.mkdir, "chmod": lambda: os.chmod, "unlink": lambda: os.unlink,
+           "remove": lambda: os.remove, "rmdir": lambda: os.rmdir}
+_WRITE2 = {"rename": lambda: os.rename, "replace": lambda: os.replace, "link": lambda: os.link}
 PATH_PURE = frozenset(("abspath", "basename", "dirname", "isabs", "join", "normpath", "relpath", "split", "splitext", "commonpath",
                        "sep"))
 _PATH_META = {"exists": os.path.exists, "lexists": os.path.lexists, "isdir": os.path.isdir, "isfile": os.path.isfile,
@@ -50,9 +56,9 @@ _MUTATE = {"os.mkdir": (1, (2,)), "os.chmod": (1, (2,)), "os.remove": (1, (1,)),
            "os.mkfifo": (1, (2,)), "os.mknod": (1, (3,)), "os.rename": (2, (2, 3)), "os.link": (2, (2, 3))}
 _REFUSE = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "os.forkpty", "os.startfile",
            "os.chdir", "os.fchdir", "os.symlink")
-# modules production imports inside a function (safety.redact_text -> core.secrets; autonomy_policy.host_gids -> pwd/grp). An import
-# inside a phase opens files and is blocked: a NEW lazy import fails tests/test_shadow_fsguard.py (blocked must stay 0); add it after review
-LAZY_IMPORTS = ("core.secrets", "pwd", "grp")
+# Lazy imports: modules production imports inside a function (safety.redact_text -> core.secrets; autonomy_policy.host_gids -> pwd, grp),
+# imported at the top of this module. An import inside a phase opens files and is blocked: a NEW lazy import fails
+# tests/test_shadow_fsguard.py (blocked must stay 0); add it to the imports above after review
 _ACTIVE = []            # the installed Guard (at most one), read by the audit hook
 _HOOKED = []
 
@@ -149,17 +155,17 @@ class Guard:
             n = self.need(p, "meta", dir_fd)
             if n is None:
                 raise _absent()
-            return getattr(os, name)(n, *a, **kw)
+            return _META[name]()(n, *a, **kw)
         return f
 
-    def _write_fn(self, name, npaths):
+    def _write_fn(self, real, npaths):
         def f(*a, **kw):
             if any(kw.pop(k, None) is not None for k in ("dir_fd", "src_dir_fd", "dst_dir_fd")):
                 raise _absent()
-            ns = [self.need(p, "write") for p in a[:npaths]]
+            ns = [self.need(p, "write") for p in a[:npaths]]          # trunc-ok: the call's path arguments, not a value
             if None in ns:
                 raise _absent()
-            return getattr(os, name)(*ns, *a[npaths:], **kw)
+            return real()(*ns, *a[npaths:], **kw)
         return f
 
     def os_open(self, p, flags, mode=0o777, *, dir_fd=None):
@@ -212,15 +218,15 @@ class Guard:
         if name in PATH_PURE:
             return getattr(posixpath, name)
         self.unknown += 1
-        raise AttributeError("shadow replay: os.path.%s is not on the guard's list" % name)
+        raise AttributeError("shadow replay: an os.path attribute that is not on the guard's list")
 
     def os_fn(self, name):
         if name in _META:
             return self._meta_fn(name)
         if name in _WRITE1:
-            return self._write_fn(name, 1)
+            return self._write_fn(_WRITE1[name], 1)
         if name in _WRITE2:
-            return self._write_fn(name, 2)
+            return self._write_fn(_WRITE2[name], 2)
         if name in ("open", "close", "listdir", "scandir", "symlink"):
             return getattr(self, "os_" + name)
         return None
@@ -228,7 +234,7 @@ class Guard:
     # ---------------------------------------------------------------- the audit hook (backstop)
     def event(self, name, args):
         if name == "open":
-            path, mode, flags = (tuple(args) + (None, None, None))[:3]
+            path, mode, flags = (tuple(args) + (None, None, None))[:3]     # trunc-ok: the event's fixed argument tuple
             if isinstance(path, int):
                 return                                    # an fd: opened by an open this hook already checked
             if mode is None and isinstance(path, (str, bytes)) and not os.fsdecode(path).startswith("/"):
@@ -244,7 +250,7 @@ class Guard:
             npaths, fds = _MUTATE[name]
             if any(i < len(args) and isinstance(args[i], int) and args[i] >= 0 for i in fds):
                 self._block()                             # a dir_fd (the events pass -1 for none): the relative name cannot be classified
-            for p in args[:npaths]:
+            for p in args[:npaths]:                       # trunc-ok: the event's path arguments
                 if not isinstance(p, int):                # an fd (fchmod, ftruncate, ...): opened by an open this hook checked
                     self._allow(p, "write")
         elif name in _REFUSE:
@@ -269,9 +275,6 @@ class Guard:
         wrap each (module, function name) of `suspend` so the guard is off while it runs. Restored by uninstall()."""
         if _ACTIVE:
             raise RuntimeError("a shadow replay guard is already installed")
-        for name in LAZY_IMPORTS:
-            with contextlib.suppress(ImportError):
-                __import__(name)
         if modules is None:
             modules = [m for n, m in sorted(sys.modules.items()) if n.startswith("core.") and m is not None
                        and n not in ("core.shadow_replay", "core.shadow_fsguard")]
@@ -355,10 +358,11 @@ class _OsView:
             return f
         if name in OS_PASS:
             return getattr(inner, name)
-        if name.isupper() and isinstance(getattr(os, name, None), int):
-            return getattr(os, name)
+        v = getattr(inner, name, None)
+        if name.isupper() and isinstance(v, int):           # a flag or mode constant
+            return v
         g.unknown += 1
-        raise AttributeError("shadow replay: os.%s is not on the guard's list" % name)
+        raise AttributeError("shadow replay: an os attribute that is not on the guard's list")
 
 
 class _PathView:

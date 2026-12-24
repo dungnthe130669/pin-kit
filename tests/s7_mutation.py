@@ -70,7 +70,7 @@ M = {
     "G2": [(G, '    return "/" + p.lstrip("/")\n', '    return p\n')],
     "G3": [(G, '        return TRAVERSE if n in self.ancestors else None', '        return READ if n in self.ancestors else None')],
     "G4": [(G, '        return posixpath.join(os.path.realpath(head), *rest) if rest else os.path.realpath(head)', '        return os.path.realpath(n)')],
-    "G5": [(G, '        g.unknown += 1\n        raise AttributeError("shadow replay: os.%s', '        return getattr(inner, name)\n        raise AttributeError("shadow replay: os.%s')],
+    "G5": [(G, '        g.unknown += 1\n        raise AttributeError("shadow replay: an os attribute', '        return getattr(inner, name)\n        raise AttributeError("shadow replay: an os attribute')],
     "G6": [(G, '            if isinstance(path, int):\n                return                                    # an fd',
             '            if True:\n                return                                    # an fd')],
     "G7": [(G, '_REFUSE = ("subprocess.Popen", ', '_REFUSE = ("not-an-event", ')],

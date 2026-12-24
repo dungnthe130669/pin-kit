@@ -16,6 +16,10 @@ WRITE_ALLOW = {
     ("bin/mock-agent", "emit"): "simulates an external agent CLI: deliberately plain writes, like the real tools it stands in for",
     ("bin/mock-agent", "main"): "simulates an external agent CLI: deliberately plain writes, like the real tools it stands in for",
     ("core/bench.py", "make_tar"): "tarfile writes into an in-memory BytesIO buffer, not a file",
+    ("core/shadow_fsguard.py", "os_open"): "the shadow replay's stand-in for production's os.open (AUT-77): production's own flags are passed "
+                                          "unchanged to the real call, and a write is allowed only inside the replay's temp root",
+    ("core/shadow_fsguard.py", "open"): "the shadow replay's stand-in for production's builtin open (AUT-77): production's own mode is passed "
+                                       "unchanged to the real call, and a write is allowed only inside the replay's temp root",
     ("core/autonomy_policy.py", "_walk_open"): "descriptor walk used by open_checked (executor contract: caller's flags by design; "
                                                "O_TRUNC is stripped and applied by ftruncate only after the identity check, absent "
                                                "targets get O_EXCL) and by the gate's read-only snapshot",
