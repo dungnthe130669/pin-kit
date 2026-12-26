@@ -764,7 +764,8 @@ def c86_bsh_cwd_inside_git(b):
 @case
 def c87_bsh_mv_ordinary_in_repo(b):
     _repo_x(b)
-    return _ww(b, ["mv", "-n", "-T", "x", "src/y.txt"])
+    b.put("x.txt", "payload\n")          # a safe-typed source: moving the extension-less `x` to a safe type asks credentials
+    return _ww(b, ["mv", "-n", "-T", "x.txt", "src/y.txt"])
 
 
 @case
@@ -777,7 +778,8 @@ def c88_bsh_mkdir_hooks_and_git_substrings(b):
 def c89_bsh_mv_global_pager_editor_helper(b):
     _global(b, "[core]\n\tpager = less -R\n\teditor = vim\n[credential]\n\thelper = store\n")
     _repo_x(b)
-    return _ww(b, ["mv", "-n", "-T", "x", "docs/x.md"])
+    b.put("x.txt", "payload\n")
+    return _ww(b, ["mv", "-n", "-T", "x.txt", "docs/x.md"])
 
 
 @case
@@ -833,8 +835,8 @@ def c97_write_local_allowlisted_plus_fsmonitor(b):
 @case
 def c98_bsh_mv_in_allowlisted_repo(b):
     _gitdir(b, ".git", "[core]\n\tbare = false\n\tpager = less\n[credential]\n\thelper = !gh auth git-credential\n")
-    b.put("x", "payload\n")
-    return _ww(b, ["mv", "-n", "-T", "x", "src/y.txt"])
+    b.put("x.txt", "payload\n")
+    return _ww(b, ["mv", "-n", "-T", "x.txt", "src/y.txt"])
 
 
 @case
