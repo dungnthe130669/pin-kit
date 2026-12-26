@@ -1,7 +1,8 @@
 """Regression tests for reproduced findings in the gate decision layer: bounded work on path and key input, bounded-shell
 operands judged by the typed-read credential rules, Glob literal prefixes. Synthetic values only; gate decisions only,
 nothing is executed."""
-import os, random, re, sys, time, unittest
+import errno, os, random, re, sys, time, unittest
+from unittest import mock
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, KIT)
 sys.path.insert(0, os.path.join(KIT, "tests"))
@@ -253,6 +254,43 @@ class GlobPrefix(Base):
         for args in ({"pattern": "src/in/*"}, {"pattern": "src/*.py"}, {"pattern": "**/*.py"}, {"pattern": "in/*", "path": "src"},
                      {"pattern": "nothing/here/*"}):
             self.assertEqual(self.box.decide(call("Glob", args), {"search_workdir"})["outcome"], "allow", args)
+
+
+def failing(path, err=errno.EIO):
+    """os.stat and os.lstat raise `err` for exactly `path`."""
+    def wrap(real):
+        def f(p, *a, **kw):
+            if isinstance(p, str) and os.path.normpath(p) == path:
+                raise OSError(err, os.strerror(err), p)
+            return real(p, *a, **kw)
+        return f
+    return mock.patch.multiple(os, stat=wrap(os.stat), lstat=wrap(os.lstat))
+
+
+class FilesystemErrors(ShellBase):
+    """Only absence means "no file": any other error while classifying parks the call."""
+    def assertParks(self, rel, tool, args, err=errno.EIO):
+        with failing(os.path.join(os.path.realpath(self.box.wd), rel), err):
+            d = self.decide(tool, args)
+        self.assertEqual((d["outcome"], d["reason_code"]), ("park", "gate_error"), (rel, args, d["capabilities"]))
+
+    def test_an_unclassifiable_file_never_allows(self):
+        self.box.put("a.txt", "password: " + "abcdefghijkl\n")
+        self.box.put("src/a.txt", "password: " + "abcdefghijkl\n")
+        os.makedirs(os.path.join(self.box.wd, "ld"))             # holds only a link to a directory
+        os.symlink("../config", os.path.join(self.box.wd, "ld", "cfg"))
+        ro = lambda *a: ("mcp__kit__bsh", {"profile": "read_only", "argv": list(a)})  # noqa: E731
+        ww = lambda *a: ("mcp__kit__bsh", {"profile": "write_worktree", "argv": ["mv", "-n", "-T"] + list(a)})  # noqa: E731
+        for err in (errno.EIO, errno.EACCES):
+            for rel, (tool, args) in (("a.txt", ro("diff", "-u", "a.txt", "e.txt")), ("a.txt", ro("git", "diff", "a.txt")),
+                                      ("a.txt", ro("git", "show", "HEAD", "--", "a.txt")), ("src/a.txt", ro("diff", "-u", "src", "e.txt")),
+                                      ("ld/cfg", ro("diff", "-u", "ld", "e.txt")), ("a.txt", ww("a.txt", "b.py")),
+                                      ("src/a.txt", ww("src", "lib")), ("src", ww("src", "lib")),
+                                      ("src", ("Grep", {"pattern": "x", "path": "src"})), ("src/a.txt", ("Grep", {"pattern": "x", "path": "src"})),
+                                      ("ld/cfg", ("Grep", {"pattern": "x", "path": "ld"})), ("src", ("Glob", {"pattern": "*", "path": "src"}))):
+                if err == errno.EACCES and tool == "Grep" and rel == "src/a.txt":
+                    continue                                  # an unreadable search member is withheld, not parked (B0I #5)
+                self.assertParks(rel, tool, args, err)
 
 
 if __name__ == "__main__":

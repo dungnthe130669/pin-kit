@@ -730,7 +730,46 @@ def _cwd(call, roots):
         return roots["workdir"][0]
     if not (isinstance(c, str) and c and "\0" not in c and len(c) <= PATH_ARG_MAX):
         raise ValueError("cwd must be a non-empty string of at most PATH_ARG_MAX characters")
-    return os.path.realpath(os.path.join(roots["workdir"][0], c))
+    return _realpath(os.path.join(roots["workdir"][0], c))
+
+
+def _stat(path, follow=True):
+    """os.stat / os.lstat, or None when the path does not exist. Only absence (ENOENT, ENOTDIR) means "no file": any other error raises
+    (the gate parks gate_error), because os.path.isfile and friends would answer False and the file's checks would be skipped."""
+    try:
+        return os.stat(path) if follow else os.lstat(path)
+    except OSError as e:
+        if e.errno in (errno.ENOENT, errno.ENOTDIR):
+            return None
+        raise
+
+
+def _isfile(path):
+    st = _stat(path)
+    return st is not None and stat.S_ISREG(st.st_mode)
+
+
+def _isdir(path):
+    st = _stat(path)
+    return st is not None and stat.S_ISDIR(st.st_mode)
+
+
+def _islink(path):
+    st = _stat(path, False)
+    return st is not None and stat.S_ISLNK(st.st_mode)
+
+
+def _realpath(path):
+    """os.path.realpath, raising where it would silently leave a component unresolved (it swallows lstat errors). A name too long to
+    exist stays unresolved, as in _target."""
+    real = os.path.realpath(path)
+    try:
+        _stat(path, False)
+        _stat(path)
+    except OSError as e:
+        if e.errno != errno.ENAMETOOLONG:
+            raise
+    return real
 
 
 def _resolve(p, cwd):
@@ -739,7 +778,7 @@ def _resolve(p, cwd):
     if not (isinstance(p, str) and p and "\0" not in p and len(p) <= PATH_ARG_MAX) or p.startswith("~"):
         raise ValueError("a path argument must be a non-empty string of at most PATH_ARG_MAX characters without NUL or ~")
     joined = os.path.join(cwd, p)
-    return os.path.normpath(joined), os.path.realpath(joined)
+    return os.path.normpath(joined), _realpath(joined)
 
 
 def _fold(p):
@@ -1078,7 +1117,7 @@ def content_sensitive(data, size, cr, budget=None, code=False):
 def _sha_file(path, budget=None):
     """sha256 of a regular file (`path` a realpath), or None. Opened without following symlinks and without blocking, then fstat'ed
     (B0H #11): a FIFO swapped in after the isfile check yields None instead of blocking. Bounded by the budget (B0H #8)."""
-    if not os.path.isfile(path):
+    if not _isfile(path):
         return None
     budget = budget or _Budget()
     try:
@@ -1368,7 +1407,7 @@ def _pattern_escapes(pat, base, allowed):
         lit.append(part)
     if not (os.path.isabs(pat) or lit):
         return False                        # nothing literal to resolve: the listed directory itself is checked as the path argument
-    real = os.path.realpath(os.path.join(base, "/".join(lit)) if not os.path.isabs(pat) else "/".join(lit) or "/")
+    real = _realpath(os.path.join(base, "/".join(lit)) if not os.path.isabs(pat) else "/".join(lit) or "/")
     return not any(_within(real, r) for r in allowed)
 
 
@@ -1385,7 +1424,7 @@ def _pruner(repo, prefixes):
 
 
 def _outward(path, allowed):
-    return not any(_within(os.path.realpath(path), r) for r in allowed)
+    return not any(_within(_realpath(path), r) for r in allowed)
 
 
 def _pruner_outward(prune, allowed):
@@ -1414,7 +1453,7 @@ def _search_walk(top, budget, prune=None, pruned=None):
         subdirs = []
         for e in ents:
             is_dir = e.is_dir(follow_symlinks=False)
-            link_dir = not is_dir and e.is_symlink() and os.path.isdir(e.path)
+            link_dir = not is_dir and e.is_symlink() and _isdir(e.path)
             if (is_dir or link_dir) and prune is not None and prune(e.path):
                 if pruned is not None:
                     pruned.append(e.path)
@@ -1439,8 +1478,13 @@ def _member_class(lex, real, rel_roots, cr, budget=None):
     names = (lex, real)
     if _dot_component(names, rel_roots) or _cred_path(names, cr, rel_roots) or _cred_name(names, cr):
         return "secret"
-    if not os.path.isfile(real):
-        return None
+    try:
+        if not _isfile(real):
+            return None
+    except OSError as e:
+        if e.errno in (errno.EACCES, errno.EPERM):
+            return "unreadable"                        # B0I #5
+        raise
     if _multiply_linked(real) or cred_type(names, cr, rel_roots):
         return "secret"
     try:
@@ -1480,12 +1524,12 @@ def _search_caps(top, allowed, c, cr=None, budget=None, prune=None, klass=None):
     real_top = tops[-1]
     names = tuple(dict.fromkeys(tops + (os.path.realpath(real_top),)))
     caps, ex, n, pruned = set(), set(), 0, []
-    if not os.path.isdir(real_top):
-        real = os.path.realpath(real_top)
+    if not _isdir(real_top):
+        real = _realpath(real_top)
         if not any(_within(real, r) for r in allowed):
             caps.add(outside)
         if (_cred_path(names, cr, allowed) or _cred_name(names, cr)
-                or (os.path.isfile(real) and (_multiply_linked(real) or cred_type(names, cr, allowed)
+                or (_isfile(real) and (_multiply_linked(real) or cred_type(names, cr, allowed)
                                               or _content_hit(real, cr, budget, code_kv(names, cr))))):
             caps.add(cred)
         return caps, ex
@@ -1501,7 +1545,7 @@ def _search_caps(top, allowed, c, cr=None, budget=None, prune=None, klass=None):
             raise SearchTooLarge("search touches more files than search_max_files: narrow the path")
         if n % 256 == 0:
             budget.check()
-        real = os.path.realpath(p)
+        real = _realpath(p)
         if not any(_within(real, r) for r in allowed):
             if inside:
                 ex.update((p, real))                   # B0I #4: an outward member is withheld, not escalated, not opened
@@ -1780,7 +1824,7 @@ def _bsh_resolve(args, reg):
 def _bsh_path_forms(cwd_lex, cwd_real, p):
     """An operand lexically from the cwd, lexically from the cwd's realpath, and resolved (the last one is the realpath)."""
     return (os.path.normpath(os.path.join(cwd_lex, p)), os.path.normpath(os.path.join(cwd_real, p)),
-            os.path.realpath(os.path.join(cwd_lex, p)))
+            _realpath(os.path.join(cwd_lex, p)))
 
 
 def _bsh_secret_file(forms, cr, allowed, budget):
@@ -1789,7 +1833,7 @@ def _bsh_secret_file(forms, cr, allowed, budget):
     real = forms[-1]
     if _cred_path(forms, cr, allowed) or _cred_name(forms, cr):
         return True
-    return os.path.isfile(real) and (cred_type(forms, cr, allowed) or _multiply_linked(real)
+    return _isfile(real) and (cred_type(forms, cr, allowed) or _multiply_linked(real)
                                      or _content_hit(real, cr, budget, code_kv(forms, cr)))
 
 
@@ -1801,8 +1845,11 @@ def _bsh_tree_sensitive(top, cr, allowed, budget):
         if n > cr["search_max_files"]:
             raise ValueError("bounded_shell: a directory operand has more files than search_max_files")
         budget.check()
-        real = os.path.realpath(p)
-        if not link_dir and not _outward(real, allowed) and _member_class(p, real, allowed, cr, budget):
+        real = _realpath(p)
+        why = None if link_dir or _outward(real, allowed) else _member_class(p, real, allowed, cr, budget)
+        if why == "unreadable":
+            raise PermissionError(errno.EACCES, "bounded_shell: a directory operand has an unreadable member")
+        if why:
             return True
     return False
 
@@ -1840,7 +1887,7 @@ def _bsh_read_caps(args, reg, roots, local_rules):
     cr = dict(c["credentials"], _local=local_rules)
     budget, hit = _Budget(), frozenset((c["credentials_capability"],))
     cwd_lex = os.path.normpath(os.path.join(roots["workdir"][0], args.get("cwd", ".")))
-    cwd_real = os.path.realpath(cwd_lex)
+    cwd_real = _realpath(cwd_lex)
     if _cred_path((cwd_lex, cwd_real), cr, allowed):
         return hit
     rule, split = m["rule"], m["split"]
@@ -1850,7 +1897,7 @@ def _bsh_read_caps(args, reg, roots, local_rules):
     for i, p in enumerate(m["operands"]):
         budget.check()
         if rule["operands"] == "revs_then_paths" and not (split is not None and i >= split):
-            if split is not None or not os.path.lexists(os.path.join(cwd_lex, p)):
+            if split is not None or _stat(os.path.join(cwd_lex, p), False) is None:
                 continue
         forms = _bsh_path_forms(cwd_lex, cwd_real, p)
         real = forms[-1]
@@ -1858,11 +1905,11 @@ def _bsh_read_caps(args, reg, roots, local_rules):
             return hit
         if not content:
             continue
-        if os.path.isdir(real):
+        if _isdir(real):
             if not _outward(real, allowed) and _bsh_tree_sensitive(real, cr, allowed, budget):
                 return hit
         # git reads a path that is gone from disk out of history: only its name and type are left to judge
-        elif _bsh_secret_file(forms, cr, allowed, budget) or (git and not os.path.exists(real) and cred_type(forms, cr, allowed)):
+        elif _bsh_secret_file(forms, cr, allowed, budget) or (git and _stat(real) is None and cred_type(forms, cr, allowed)):
             return hit
     return frozenset()
 
@@ -1885,7 +1932,7 @@ def _bsh_write_caps(args, reg, roots, local_rules):
     budget, caps = _Budget(), set()
     wd = roots["workdir"][0]
     cwd_lex = os.path.normpath(os.path.join(wd, args.get("cwd", ".")))
-    cwd_real = os.path.realpath(cwd_lex)
+    cwd_real = _realpath(cwd_lex)
     gal = git_allowlist(reg)                                                # S1c3: exact-value allowlist (registry data)
     if _protected((cwd_lex, cwd_real), roots, c) or gitdir.control_reason((cwd_lex, cwd_real), budget.check, allowed, allowlist=gal):
         caps.add(c["protected_capability"])
@@ -1896,7 +1943,7 @@ def _bsh_write_caps(args, reg, roots, local_rules):
             raise ValueError("a bounded_shell path operand must be a non-empty string without NUL")
         lex = os.path.normpath(os.path.join(cwd_lex, p))
         lex2 = os.path.normpath(os.path.join(cwd_real, p))
-        real = os.path.realpath(os.path.join(cwd_lex, p))
+        real = _realpath(os.path.join(cwd_lex, p))
         forms = tuple(dict.fromkeys((lex, lex2, real)))
         if not all(any(_within(x, r) for r in allowed) for x in forms):
             caps.add(c["outside_capability"]["write"])
@@ -1911,7 +1958,7 @@ def _bsh_write_caps(args, reg, roots, local_rules):
             caps.add(c["protected_capability"])
     if m["rule"]["operands"] == "two_paths" and c["credentials_capability"] not in caps and c["protected_capability"] not in caps:
         src, dst = (os.path.join(cwd_lex, x) for x in m["operands"])
-        landing = os.path.join(os.path.realpath(os.path.dirname(dst)), os.path.basename(os.path.normpath(dst)))
+        landing = os.path.join(_realpath(os.path.dirname(dst)), os.path.basename(os.path.normpath(dst)))
         if _bsh_rename_exposes(os.path.normpath(src), landing, cr, allowed, budget):
             caps.add(c["credentials_capability"])
     return frozenset(caps)
@@ -1924,11 +1971,11 @@ def _bsh_created(m, cwd_lex, cwd_real):
     or None = either for a symlink or an absent source). The `mv` source disappears: ignoring that only counts MORE as present."""
     def forms(p):
         return dict.fromkeys((os.path.normpath(os.path.join(cwd_lex, p)), os.path.normpath(os.path.join(cwd_real, p)),
-                              os.path.realpath(os.path.join(cwd_lex, p))))
+                              _realpath(os.path.join(cwd_lex, p))))
     out = []
     if m["rule"]["operands"] == "two_paths":
         src, dst = m["operands"]
-        st = os.lstat(os.path.join(cwd_lex, src)) if os.path.lexists(os.path.join(cwd_lex, src)) else None
+        st = _stat(os.path.join(cwd_lex, src), False)
         kind = None if st is None or stat.S_ISLNK(st.st_mode) else stat.S_ISDIR(st.st_mode)
         out.extend((f, kind) for f in forms(dst))
         return out
@@ -1955,7 +2002,7 @@ def _bsh_moved_tree_protected(src, dsts, roots, c, budget, limit=None):
         here = os.path.join(src, rel) if rel else src
         if _protected([here] + [os.path.join(d, rel) if rel else d for d in dsts], roots, c):
             return True
-        st = os.lstat(here) if os.path.lexists(here) else None
+        st = _stat(here, False)
         if st is None or not stat.S_ISDIR(st.st_mode):
             continue
         for name in sorted(os.listdir(here)):
