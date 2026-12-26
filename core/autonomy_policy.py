@@ -1913,7 +1913,8 @@ def _bsh_read_caps(args, reg, roots, local_rules):
     budget, hit = _Budget(), frozenset((c["credentials_capability"],))
     cwd_lex = os.path.normpath(os.path.join(roots["workdir"][0], args.get("cwd", ".")))
     cwd_real = _realpath(cwd_lex)
-    if _cred_path((cwd_lex, cwd_real), cr, allowed):
+    # name patterns too, as `ls .` there gets (a root's own name is not evidence, as in _cred_path)
+    if _cred_path((cwd_lex, cwd_real), cr, allowed) or (cwd_real not in allowed and _cred_name((cwd_lex, cwd_real), cr)):
         return hit
     rule, split = m["rule"], m["split"]
     content, git = rule["id"] in BSH_CONTENT_RULES, rule["argv"][0] == "git"

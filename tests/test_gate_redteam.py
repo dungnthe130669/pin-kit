@@ -346,5 +346,18 @@ class LinkRenames(ShellBase):
             self.assertMoves(src, dst)
 
 
+class ShellCwd(ShellBase):
+    def test_the_cwd_gets_the_name_patterns(self):
+        self.box.put("token.txt/a.py", "x = 1\n")
+        for argv in (["ls"], ["ls", "."], ["git", "status"], ["wc", "-l", "a.py"]):
+            self.assertAsks(argv, cwd="token.txt")
+        self.assertAllows(["ls"], cwd="src")
+
+    def test_a_write_from_a_credential_directory_is_judged_by_its_operands(self):
+        self.box.put("token.txt/a.py", "x = 1\n")
+        for argv, cwd in ((["mkdir", "n"], ".kube"), (["mv", "-n", "-T", "config", "c2"], ".kube")):
+            self.assertAsks(argv, profile="write_worktree", cwd=cwd)
+
+
 if __name__ == "__main__":
     unittest.main()
