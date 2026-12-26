@@ -9,6 +9,7 @@ Fixes to the autonomy gate's decision layer. **Beta. Every change makes a decisi
 - **Bounded shell, `mv`:** a rename that would give a credential-sensitive file, or a member of a moved tree, a name a Read does not ask about needs `credentials`. This includes a source with no extension moved to a safe type.
 - **Glob:** the literal prefix of a relative pattern is resolved, so `lnk/*` through a symlink leading out of the workdir is judged like `path=lnk`.
 - **Not covered** (docs/BACKLOG.md AUT-79 to AUT-81): content git prints from history or without a path operand, a symlink matched by a Glob component with a metacharacter, the run-artifact scanner's token rule.
+- **The registry changed** (the `acl` pattern), so `policy_revision` changed: approvals given before this version no longer match.
 - **Tests:** `tests/test_gate_redteam.py` (in `make adversarial`). The recorded shadow-replay document has a new `policy_revision`; ordinary-move samples in the bounded-shell tests and the regression table use a safe-typed source.
 
 ## 0.25.23
