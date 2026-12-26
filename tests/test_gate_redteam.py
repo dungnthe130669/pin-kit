@@ -83,5 +83,46 @@ class TokenShapes(Base):
         self.assertGreater(hits, 100)
 
 
+TERMS = REG["confinement"]["credentials"]["sensitive_keys"]
+
+
+class JsonKeys(Base):
+    """RG-1."""
+    def test_one_huge_key_and_many_long_keys_are_bounded(self):
+        for name, text in (("one", '{"' + "a1" * 2000000 + '": 1}'), ("many", "{" + ",".join('"%s": 1' % ("a1" * 500) for _ in range(4000)) + "}")):
+            self.box.put(name + ".txt", text)
+            d = self.timed("Read", {"file_path": name + ".txt"}, 8.0)
+            self.assertEqual(d["outcome"], "allow", name)
+
+    def test_oversized_key_naming_a_term_is_a_hit(self):
+        t = time.monotonic()
+        self.assertTrue(pol.structured_hit('{"' + "author_" * 600000 + '": 1}', TERMS))
+        self.assertLess(time.monotonic() - t, 3.0)
+
+    def test_the_budget_stops_the_json_walk(self):
+        with self.assertRaises(pol.BudgetExceeded):
+            pol.structured_hit("{" + ",".join('"author%d": 1' % i for i in range(5000)) + "}", TERMS, pol._Budget(-1))
+
+    def test_key_verdicts_match_as_before(self):
+        rnd = random.Random(11)
+        atoms = ["pass", "Word", "word", "_", "-", ".", "API", "key", "Key", "auth", "or", "1", "\u0130", " ", "to", "ken", "x"]
+        hits = 0
+        for _ in range(20000):
+            k = "".join(rnd.choice(atoms) for _ in range(rnd.randint(1, 7)))
+            want = _sensitive_key_reference(k)
+            self.assertEqual(pol.sensitive_key(k, TERMS), want, repr(k))
+            hits += want
+        self.assertGreater(hits, 1000)
+
+
+def _sensitive_key_reference(key):
+    """The token rule of pol.sensitive_key without any shortcut."""
+    toks = pol._key_tokens(key)
+    joined = {t.replace("_", "") for t in TERMS}
+    if any(toks[i:i + len(t.split("_"))] == t.split("_") for t in TERMS for i in range(len(toks))):
+        return True
+    return any("".join(toks[i:j]) in joined for i in range(len(toks)) for j in range(i + 1, len(toks) + 1))
+
+
 if __name__ == "__main__":
     unittest.main()

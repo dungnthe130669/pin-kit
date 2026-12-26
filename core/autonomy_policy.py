@@ -105,6 +105,7 @@ _UNSCANNABLE_BOMS = (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE, codecs.BOM_UTF16_
 # B0G #2: the value is a BOUNDED lookahead (KV_VALUE_MAX): a key later on the line is still visited, and each match costs O(512), not
 # O(rest of line). structured_hit caps the matches per line and per file (over a cap = a hit, fail closed).
 KV_VALUE_MAX = 512
+KEY_SCAN_MAX = 4096          # longest JSON key that is tokenised (see structured_hit)
 KV_MAX_PER_LINE = 256
 KV_MAX_PER_FILE = 20000
 _KV = re.compile(r"""(?:^|[\s{,(\[;])(?:export[ \t]+)?("(?:[^"\\\n]|\\.){1,128}"|'(?:[^'\\\n]|\\.){1,128}'|[A-Za-z_][A-Za-z0-9_.-]{0,127})"""
@@ -118,6 +119,7 @@ PATH_ARG_MAX = 65536
 LOCAL_SAFE_MAX_BYTES = 1 << 20
 _LOCAL_PREFIX = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_.-]*/)*\Z")
 _KEY_TOKENS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+_KEY_SEPARATORS = re.compile(r"[^A-Za-z0-9]+")
 
 
 def registry_errors(reg):
@@ -858,11 +860,19 @@ def _joined_terms(terms):
     return _TARGETS[k]
 
 
+def _may_be_sensitive(key, terms):
+    """Cheap necessary condition of sensitive_key: a term (underscores removed) occurs in the key's ASCII letters and digits."""
+    flat = _KEY_SEPARATORS.sub("", key).lower()
+    return any(t in flat for t in _joined_terms(terms)[0])
+
+
 def sensitive_key(key, terms):
     """A key is credential-like when its name tokens (camelCase / non-alphanumeric split, lowercased) contain one of the policy's
     `sensitive_keys` terms as a contiguous token sequence (`auth` matches `auth_token`, not `author`), or (B0G #4) when a concatenation
     of ADJACENT tokens equals a term with its underscores removed: `passWord`, `PassPhrase`, `APIkey` (`ap`+`ikey`). A single token is
     compared whole, so `author` != `auth` and `tokens` != `token`. Bounded by the longest term."""
+    if not _may_be_sensitive(key, terms):      # most keys: no tokenising in Python (a key can be megabytes)
+        return False
     toks = _key_tokens(key)
     for term in terms:
         tt = term.split("_")
@@ -915,18 +925,25 @@ def structured_hit(text, terms, budget=None, code=False):
     arrays, duplicated keys, \\uXXXX-escaped keys), then a line scanner for dotenv / INI / simple YAML / code assignments. A JSON nesting
     too deep to parse is a hit (fail closed). `code` (B0H #7): the file is source code (kv_code_extensions), so a key/value match counts
     only when _code_value() accepts its value."""
-    hit = []
+    hit, seen = [], [0]
 
     def pairs(ps):
         for k, v in ps:
-            if isinstance(k, str) and sensitive_key(k, terms) and v not in (None, "", [], {}):
-                hit.append(True)
+            seen[0] += 1
+            if budget is not None and seen[0] % 64 == 0:
+                budget.check()                 # json.loads runs no other check: the walk over its keys is bounded here
+            if not hit and isinstance(k, str) and v not in (None, "", [], {}):
+                # a key too long to tokenise in bounded time counts when it names a term at all (fail closed)
+                if _may_be_sensitive(k, terms) if len(k) > KEY_SCAN_MAX else sensitive_key(k, terms):
+                    hit.append(True)
         return dict(ps)
     if text.lstrip().startswith(("{", "[")):
         try:
             json.loads(text, object_pairs_hook=pairs)
         except RecursionError:
             return True
+        except BudgetExceeded:                 # a ValueError: it must not pass as "not JSON"
+            raise
         except ValueError:
             pass
         if hit:
