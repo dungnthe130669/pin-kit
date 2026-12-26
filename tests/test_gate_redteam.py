@@ -192,5 +192,49 @@ class ReadOnlyOperands(ShellBase):
             self.assertAllows(argv)
 
 
+class Renames(ShellBase):
+    """RG-3."""
+    def mv(self, src, dst):
+        return ["mv", "-n", "-T", src, dst]
+
+    def assertMoveAsks(self, src, dst, **kw):
+        self.assertAsks(self.mv(src, dst), profile="write_worktree", **kw)
+
+    def assertMoves(self, src, dst):
+        self.assertAllows(self.mv(src, dst), profile="write_worktree")
+
+    def test_a_rename_may_not_make_a_sensitive_file_readable(self):
+        self.box.put("deploy/prod.cfg", "DB_PW=Zx81qLm2Vb7\n")
+        self.box.put("notes.md", NPM + "\n")
+        self.box.put("token.txt", "x\n")
+        self.box.put("plain", "x\n")
+        os.link(os.path.join(self.box.wd, "a.py"), os.path.join(self.box.wd, "hard.py"))
+        self.assertMoveAsks("prod.cfg", "prod.txt", cwd="deploy")
+        for src, dst in (("notes.md", "other.md"), ("token.txt", "plain.txt"), ("plain", "plain.txt"), ("hard.py", "c.py")):
+            self.assertMoveAsks(src, dst)
+
+    def test_a_directory_rename_is_judged_member_by_member(self):
+        self.box.put(".hidden/h.txt", "x\n")
+        self.box.put("docs/n.md", NPM + "\n")
+        self.box.put("deep/.cache/h.txt", "x\n")
+        self.assertMoveAsks(".hidden", "shown")
+        self.assertMoveAsks("docs", "docs2")
+        self.box.put("pkg/token.txt", "x\n")
+        self.assertMoveAsks("pkg/token.txt", "pkg/t.txt")
+
+    def test_a_destination_through_a_link_is_judged_where_the_file_lands(self):
+        self.box.put("deploy/prod.cfg", "DB_PW=Zx81qLm2Vb7\n")
+        os.symlink("src", os.path.join(self.box.wd, ".alias"))
+        self.assertMoveAsks("deploy/prod.cfg", ".alias/prod.txt")
+
+    def test_renames_that_keep_the_sensitivity_stay_allowed(self):
+        self.box.put("deploy/prod.cfg", "DB_PW=Zx81qLm2Vb7\n")
+        self.box.put("conf/app.json", "{}\n")
+        self.box.put("LICENSE_old", "x\n")
+        for src, dst in (("a.py", "c.py"), ("src", "lib"), ("e.txt", "f.md"), ("deploy/prod.cfg", "deploy/old.cfg"),
+                         ("conf", "settings"), ("LICENSE_old", "LICENSE.bak"), ("absent", "absent2"), ("a.py", "a.bak")):
+            self.assertMoves(src, dst)
+
+
 if __name__ == "__main__":
     unittest.main()

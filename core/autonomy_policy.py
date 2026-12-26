@@ -1806,6 +1806,26 @@ def _bsh_tree_sensitive(top, cr, allowed, budget):
     return False
 
 
+def _bsh_rename_exposes(src, dst, cr, allowed, budget):
+    """True when `mv -n -T src dst` would give a file a typed Read asks credentials for (any rule, content included) a name it does not
+    ask for: the file itself, or a member of the moved tree. `dst` is the path the rename lands on (parents resolved). Symlinks are
+    skipped: a read resolves them wherever they are."""
+    def exposes(path, landing):
+        forms = (path, os.path.realpath(path))
+        if cred_type((landing,), cr, allowed) is False and not _cred_path((landing,), cr, allowed) and not _cred_name((landing,), cr):
+            return _bsh_secret_file(forms, cr, allowed, budget)
+        return False
+    if os.path.islink(src):
+        return False
+    if not os.path.isdir(src):
+        return exposes(src, dst)
+    for p, _ in _search_walk(src, budget, os.path.islink):
+        budget.check()
+        if not os.path.islink(p) and exposes(p, os.path.join(dst, os.path.relpath(p, src))):
+            return True
+    return False
+
+
 def _bsh_read_caps(args, reg, roots, local_rules):
     """The path operands (and cwd) of a read_only bounded_shell call: -> {credentials} or empty. A verb that prints file content
     (BSH_CONTENT_RULES) gets the typed Read's credential rules, a directory meaning every file under it; the other verbs print names or
@@ -1888,6 +1908,11 @@ def _bsh_write_caps(args, reg, roots, local_rules):
         src, dst = m["operands"]
         if _bsh_moved_tree_protected(os.path.join(cwd_lex, src), [os.path.join(cwd_lex, dst), os.path.join(cwd_real, dst)], roots, c, budget):
             caps.add(c["protected_capability"])
+    if m["rule"]["operands"] == "two_paths" and c["credentials_capability"] not in caps and c["protected_capability"] not in caps:
+        src, dst = (os.path.join(cwd_lex, x) for x in m["operands"])
+        landing = os.path.join(os.path.realpath(os.path.dirname(dst)), os.path.basename(os.path.normpath(dst)))
+        if _bsh_rename_exposes(os.path.normpath(src), landing, cr, allowed, budget):
+            caps.add(c["credentials_capability"])
     return frozenset(caps)
 
 

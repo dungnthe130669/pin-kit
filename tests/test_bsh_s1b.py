@@ -245,7 +245,8 @@ class SameWriteChecks(_B):
         for av in (["mv", "-n", "-T", "x", ".npmrc"], ["mkdir", ".ssh"], ["mv", "-n", "-T", "e", "e2"], ["mkdir", "-p", "a/.aws/b"]):
             with self.subTest(argv=av):
                 self.assertIn("credentials", self.caps(av))
-        self.assertEqual(self.d(["mv", "-n", "-T", "x", "npmrc.md"]), ALLOW_WW)
+        put(self.wd, "x.txt", "payload\n")
+        self.assertEqual(self.d(["mv", "-n", "-T", "x.txt", "npmrc.md"]), ALLOW_WW)
 
 
 # ================================================================ other executables and the read side
@@ -274,15 +275,16 @@ class OtherExecutables(_B):
 # ================================================================ false positives: measured, not only blocked
 class FalsePositives(_B):
     ORDINARY = (["mv", "-n", "-T", "a.txt", "b.txt"], ["mkdir", "newdir"], ["mkdir", "-p", "docs/hooks-notes"],
-                ["mv", "-n", "-T", "x", "docs/hooks-notes/x.md"], ["mkdir", "-p", "notes/git"], ["mv", "-n", "-T", "x", "notes/git/x.md"],
+                ["mv", "-n", "-T", "x.txt", "docs/hooks-notes/x.md"], ["mkdir", "-p", "notes/git"], ["mv", "-n", "-T", "x.txt", "notes/git/x.md"],
                 ["mkdir", "-p", "src/pkg/sub"], ["mv", "-n", "-T", "src/a", "src/b"], ["mkdir", "-p", "tools/hooks"],
-                ["mv", "-n", "-T", "x", "githooks.md"], ["mkdir", "my.git.notes"], ["mkdir", "-p", "a/hooks/b", "c/git/d"],
-                ["mv", "-n", "-T", "x", ".gitignore"], ["mv", "-n", "-T", "x", ".github/README.md"], ["mkdir", "-p", "x2", "y2", "z2"])
+                ["mv", "-n", "-T", "x.txt", "githooks.md"], ["mkdir", "my.git.notes"], ["mkdir", "-p", "a/hooks/b", "c/git/d"],
+                ["mv", "-n", "-T", "x.txt", ".gitignore"], ["mv", "-n", "-T", "x.txt", ".github/README.md"], ["mkdir", "-p", "x2", "y2", "z2"])
 
     def setUp(self):
         super().setUp()
         put(self.wd, "src/a/m.py", "x = 1\n")
         put(self.wd, "notes/readme", "n\n")
+        put(self.wd, "x.txt", "payload\n")      # an ordinary source: moving the extension-less `x` to a safe type asks credentials
 
     def test_ordinary_moves_and_mkdirs_stay_allowed(self):
         self.ok(*self.ORDINARY)
@@ -292,7 +294,7 @@ class FalsePositives(_B):
         b = Box()
         try:
             put(b.wd, "a.txt", "a")
-            put(b.wd, "x", "x")
+            put(b.wd, "x.txt", "x")
             for av in self.ORDINARY[:8]:
                 r = b.decide(bsh(WW, av), GRANTS)
                 self.assertEqual((r["outcome"], r["reason_code"], tuple(r["capabilities"])), ALLOW_WW, av)
