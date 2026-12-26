@@ -60,7 +60,7 @@ class LongPaths(Base):
 class TokenShapes(Base):
     """RG-5 class: the loose token rules run on file content (up to 8 MiB) and on every displayed string."""
     def test_long_token_prefix_runs_are_linear(self):
-        for sh in ("eyJ", "eyJ-", "-----BEGIN PRIVATE KEY-----"):
+        for sh in ("eyJ", "eyJ-", "-----BEGIN " + "PRIVATE KEY-----"):
             s = (sh * 200000)[:200000]
             t = time.monotonic()
             safety.token_shaped(s)

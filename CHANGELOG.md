@@ -2,6 +2,15 @@
 
 > `<private-sha>` / `<private-ci-run>` mark a commit / CI run of the project's private history (not reproducible here).
 
+## 0.25.24
+Fixes to the autonomy gate's decision layer. **Beta. Every change makes a decision stricter or faster; some calls that were allowed now need an approval.**
+- **Long input no longer stalls the gate:** the `acl` protected-path pattern and the token rule for JSON Web Tokens were quadratic (minutes per call, far longer on an 8 MiB file); both are linear and match the same text. A path argument, `cwd` or Glob pattern over 65536 characters parks `gate_error`. The content scan checks its time budget inside JSON, skips tokenising keys that cannot contain a sensitive term, and counts a key over 4096 characters that names one as a hit.
+- **Bounded shell, `read_only`:** `diff`, `git diff` and `git show` now apply the typed Read's credential rules to a file operand, to every file under a directory operand (`.git` not entered) and, by name and type, to a path that is only in history. `ls`, `wc`, `git status`, `git ls-files`, `git log` and the `cwd` get the credential path and name patterns. A directory operand that holds a dotfile or a file without a safe type (for example `git diff -- .` in most repositories) now needs `credentials`.
+- **Bounded shell, `mv`:** a rename that would give a credential-sensitive file, or a member of a moved tree, a name a Read does not ask about needs `credentials`. This includes a source with no extension moved to a safe type.
+- **Glob:** the literal prefix of a relative pattern is resolved, so `lnk/*` through a symlink leading out of the workdir is judged like `path=lnk`.
+- **Not covered** (docs/BACKLOG.md AUT-79 to AUT-81): content git prints from history or without a path operand, a symlink matched by a Glob component with a metacharacter, the run-artifact scanner's token rule.
+- **Tests:** `tests/test_gate_redteam.py` (in `make adversarial`). The recorded shadow-replay document has a new `policy_revision`; ordinary-move samples in the bounded-shell tests and the regression table use a safe-typed source.
+
 ## 0.25.23
 B13 stage S7 part 1: the offline Bash mapper (docs/autonomy/SHADOW-MEASURE.md 6.6, SHADOW-DECISIONS.md S14). **Beta. An estimate tool for the shadow replay; the only gate change is the AUT-78 loop fix; no matcher or policy change and the runner stays disabled.** Synthetic fixtures only; no real run.
 - **`kit-shadow replay --bash-coverage`** (default off) adds the counts-only block `bash_coverage`: of the `Bash` calls denied `outside_grant`, how many are one bounded-shell call, one Read/Grep/Glob call, several of them, a build/test shape (lexical), or none, with a closed reason. Every decision is `autonomy_gate.decide()`; the mapper (`core/shadow_bash_map.py`) holds no rule. With the flag off the key is `UNAVAILABLE` and the other blocks are unchanged.

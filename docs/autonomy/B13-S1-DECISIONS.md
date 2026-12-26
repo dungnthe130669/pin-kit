@@ -91,7 +91,7 @@ instead of a quiet replan; the S7 measure should count them.
 as `write_outside_workdir`, the newer table as deny (T2 row). Both stop the call; **chosen: deny** (stricter, no human question). The
 `cwd` field is not alphabet-checked, so `cwd: "~"` or `"/etc"` is `write_outside_workdir` (design row T18).
 
-**T5. Operand rules apply to every operand, flag path and the cwd, lexically.** Realpath containment of operands, symlinks, hardlinks and
+**T5. Operand rules apply to every operand, flag path and the cwd, lexically.** (Since 0.25.24 `read_only` path operands also get the typed Read credential rules on the filesystem; containment of symlinks stays as below.) Realpath containment of operands, symlinks, hardlinks and
 the git local-config allowlist are the runner's job (S2); `classify` stays pure. The only filesystem fact `analyze` adds is the cwd's
 realpath. Limit: until S2, a path operand that is a symlink out of the workdir is not detected by the gate (nothing executes in S1).
 (S1b: for the write_worktree profile this limit is gone; every operand and the cwd now get the typed-write checks, see "S1b" below.
