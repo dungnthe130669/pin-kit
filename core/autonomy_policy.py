@@ -111,6 +111,9 @@ _KV = re.compile(r"""(?:^|[\s{,(\[;])(?:export[ \t]+)?("(?:[^"\\\n]|\\.){1,128}"
                  r"""[ \t]*(?:=(?!=)|:(?!:))[ \t]*(?=([^\n]{0,%d}))""" % KV_VALUE_MAX, re.M)
 # B0G #2: wall-clock budget of one confine() call; exceeded -> ValueError -> the gate parks gate_error
 CONFINE_BUDGET_S = 20.0
+# a path argument, cwd or glob pattern longer than this is refused before any check reads it (gate_error): the path checks are linear,
+# this bounds what they are linear in
+PATH_ARG_MAX = 65536
 # B0G #1 c): per-repository extension of safe_types, read from the top of every agent_config root (a protected location)
 LOCAL_SAFE_MAX_BYTES = 1 << 20
 _LOCAL_PREFIX = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_.-]*/)*\Z")
@@ -722,16 +725,16 @@ def _cwd(call, roots):
     c = call.get("cwd")
     if c is None:
         return roots["workdir"][0]
-    if not (isinstance(c, str) and c and "\0" not in c):
-        raise ValueError("cwd must be a non-empty string")
+    if not (isinstance(c, str) and c and "\0" not in c and len(c) <= PATH_ARG_MAX):
+        raise ValueError("cwd must be a non-empty string of at most PATH_ARG_MAX characters")
     return os.path.realpath(os.path.join(roots["workdir"][0], c))
 
 
 def _resolve(p, cwd):
     """-> (lexical form, real target). The real target is realpath of the ORIGINAL joined path: symlinks are resolved component by
     component BEFORE any `..` is applied, as the kernel does (B0C E1). The lexical form is only an extra candidate for checks."""
-    if not (isinstance(p, str) and p and "\0" not in p) or p.startswith("~"):
-        raise ValueError("a path argument must be a non-empty string without NUL or ~")
+    if not (isinstance(p, str) and p and "\0" not in p and len(p) <= PATH_ARG_MAX) or p.startswith("~"):
+        raise ValueError("a path argument must be a non-empty string of at most PATH_ARG_MAX characters without NUL or ~")
     joined = os.path.join(cwd, p)
     return os.path.normpath(joined), os.path.realpath(joined)
 
@@ -1334,8 +1337,8 @@ def _multiply_linked(real):
 def _pattern_escapes(pat, cwd, allowed):
     """Glob pattern: a `..` component, `~` or NUL may leave the checked path -> outside; an absolute pattern's literal prefix
     (components before the first glob metacharacter) must lie inside a read root."""
-    if not isinstance(pat, str):
-        raise ValueError("a glob pattern must be a string")
+    if not (isinstance(pat, str) and len(pat) <= PATH_ARG_MAX):
+        raise ValueError("a glob pattern must be a string of at most PATH_ARG_MAX characters")
     parts = pat.replace("\\", "/").split("/")
     if "\0" in pat or pat.startswith("~") or ".." in parts:
         return True

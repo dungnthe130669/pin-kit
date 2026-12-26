@@ -134,7 +134,7 @@
       {"id": "checkpoint", "root": "checkpoint", "match": ""},
       {"id": "evidence_store", "root": "evidence", "match": ""},
       {"id": "agent_config", "root": "agent_config", "match": ""},
-      {"id": "workdir_policy", "root": "workdir", "match": "(?i)(^|/)(policy(/|$)|codeowners$|\\.github/workflows(/|$)|\\.git(/|$))|(^|[/_.-])acls?([_.-][^/]*)?$|(^|/)\\.[a-z0-9_-]+/(settings([._-][a-z0-9_-]+)?\\.json$|hooks(/|$)|agents(/|$))"}
+      {"id": "workdir_policy", "root": "workdir", "match": "(?i)(^|/)(policy(/|$)|codeowners$|\\.github/workflows(/|$)|\\.git(/|$))|(^|/)(?![^/]*/)([^/]*?[_.-])??acls?([_.-][^/]*)?$|(^|/)\\.[a-z0-9_-]+/(settings([._-][a-z0-9_-]+)?\\.json$|hooks(/|$)|agents(/|$))"}
     ],
     "credentials": {
       "path_patterns": ["(?i)(^|/)\\.env($|\\.)", "(?i)(^|/)\\.(npmrc|netrc|pypirc|pgpass|git-credentials|dockercfg|htpasswd|my\\.cnf)$", "(?i)(^|/)\\.(ssh|aws|gnupg|kube|azure|docker)(/|$)", "(?i)\\.(pem|key|p12|pfx|jks|keystore|kdbx|ovpn)$", "(?i)(^|/)id_(rsa|dsa|ecdsa|ed25519)", "(?i)credential|secret", "(?i)pass(word|wd)", "^/etc/(shadow|gshadow|sudoers)", "^/proc(/|$)"],

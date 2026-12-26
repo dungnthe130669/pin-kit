@@ -88,20 +88,29 @@ def _sha8(s):
     return hashlib.sha256(str(s).encode("utf-8", "replace")).hexdigest()[:8]
 
 
+def _compile_loose(name, pattern):
+    """Without `\\b` the jwt rule restarts at every `eyJ` of one long run (quadratic: hours on an 8 MiB file). Try it once per run of its
+    alphabet instead, at the first `eyJ` (a later one in the same run cannot match when the first does not); group `tok` is the finding."""
+    if name == "jwt":
+        pattern = r"(?<![A-Za-z0-9_-])(?:(?!eyJ)[A-Za-z0-9_-])*(?P<tok>%s)" % pattern
+    return re.compile(pattern)
+
+
 def _loose():
     """Built-in rules WITHOUT word-boundary anchors: identifiers/audit text are judged more strictly than artifacts, so a token glued to
     word characters (`xxxghp_...`, which `\\b` would not match) is still caught here."""
     global _LOOSE
     if _LOOSE is None:
         from core import secrets
-        _LOOSE = [(n, re.compile(p.replace("\\b", ""))) for n, p in secrets.BUILTIN_RULES]
+        _LOOSE = [(n, _compile_loose(n, p.replace("\\b", ""))) for n, p in secrets.BUILTIN_RULES]
     return _LOOSE
 
 
 def _findings(s):
     """-> (redacted_text, [{"rule"}...]) using the loose built-in rules; ANY failure counts as a finding (fail closed)."""
     try:
-        spans = sorted((m.start(), m.end(), n) for n, rx in _loose() for m in rx.finditer(s) if m.end() > m.start())
+        spans = sorted((m.start("tok" if "tok" in rx.groupindex else 0), m.end(), n)
+                       for n, rx in _loose() for m in rx.finditer(s) if m.end() > m.start())
         out, pos, found = [], 0, []
         for st, en, n in spans:
             found.append({"rule": n})
@@ -120,7 +129,12 @@ def _findings(s):
 def token_shaped(s):
     """True when `s` contains a secret-token shape under the LOOSE built-in rules (no word-boundary anchors: a token glued to word
     characters still counts) or the matcher itself fails (fail closed). Used for run names and rule names."""
-    return bool(_findings(s)[1]) if isinstance(s, str) else True
+    if not isinstance(s, str):
+        return True
+    try:
+        return any(rx.search(s) for _, rx in _loose())      # first hit is enough: no need to collect every span
+    except Exception:  # noqa: BLE001 - fail closed
+        return True
 
 
 def redact_identifier(s, maxlen=80, prefix="id"):
