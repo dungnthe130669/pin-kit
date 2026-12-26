@@ -1856,22 +1856,47 @@ def _bsh_tree_sensitive(top, cr, allowed, budget):
 
 def _bsh_rename_exposes(src, dst, cr, allowed, budget):
     """True when `mv -n -T src dst` would give a file a typed Read asks credentials for (any rule, content included) a name it does not
-    ask for: the file itself, or a member of the moved tree. `dst` is the path the rename lands on (parents resolved). Symlinks are
-    skipped: a read resolves them wherever they are."""
-    def exposes(path, landing):
-        forms = (path, os.path.realpath(path))
-        if cred_type((landing,), cr, allowed) is False and not _cred_path((landing,), cr, allowed) and not _cred_name((landing,), cr):
-            return _bsh_secret_file(forms, cr, allowed, budget)
-        return False
-    if os.path.islink(src):
-        return False
-    if not os.path.isdir(src):
-        return exposes(src, dst)
-    for p, _ in _search_walk(src, budget, os.path.islink):
+    ask for. Each file, symlink and member of a moved tree is compared as a Read sees it before and after: the name plus what it
+    resolves to, a relative link that moves resolving from its new directory, and every file under a directory or a link to one.
+    `dst` is the path the rename lands on (parents resolved)."""
+    moved = os.path.join(_realpath(os.path.dirname(src)), os.path.basename(src))
+    count = [0]
+
+    def after_move(disk, landing, real):
+        """What the symlink `disk`, resolving to `real` now, resolves to once it is read as `landing`."""
+        follows = os.path.join(dst, _rel(real, moved)) if _within(real, moved) else real
+        parent = _realpath(os.path.dirname(disk))
+        target = os.readlink(disk)
+        if os.path.isabs(target) or not _within(os.path.join(parent, os.path.basename(disk)), moved):
+            return follows                  # the link itself does not move (reached through another link), or names a fixed path
+        if _within(os.path.normpath(os.path.join(parent, target)), moved):
+            return follows                  # its target moves with it
+        return _realpath(os.path.join(os.path.dirname(landing), target))
+
+    def exposes(disk, before, landing, after_real, above):
         budget.check()
-        if not os.path.islink(p) and exposes(p, os.path.join(dst, os.path.relpath(p, src))):
-            return True
-    return False
+        count[0] += 1
+        if count[0] > cr["search_max_files"]:
+            raise ValueError("bounded_shell: the moved tree has more files than search_max_files")
+        real = _realpath(disk)
+        if _islink(disk):
+            after_real = after_move(disk, landing, real)
+        if not _isdir(real):
+            names = tuple(dict.fromkeys((landing, after_real)))
+            if cred_type(names, cr, allowed) or _cred_path(names, cr, allowed) or _cred_name(names, cr):
+                return False
+            return _bsh_secret_file((before, real), cr, allowed, budget)
+        if real in above:
+            return False
+        links, above = [], above | {real}
+
+        def member(p):
+            rel = os.path.relpath(p, real)
+            return exposes(p, os.path.join(before, rel), os.path.join(landing, rel), os.path.join(after_real, rel), above)
+        # links to directories are not walked by _search_walk here (it visits a directory once, under one of its names): each is
+        # compared under its own name
+        return any(member(p) for p, _ in _search_walk(real, budget, _islink, links)) or any(member(p) for p in links)
+    return exposes(src, src, dst, dst, frozenset())
 
 
 def _bsh_read_caps(args, reg, roots, local_rules):

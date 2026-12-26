@@ -293,5 +293,58 @@ class FilesystemErrors(ShellBase):
                 self.assertParks(rel, tool, args, err)
 
 
+class LinkRenames(ShellBase):
+    def setUp(self):
+        super().setUp()
+        self.box.put("src/token.txt", "x\n")
+
+    def link(self, rel, target):
+        p = os.path.join(self.box.wd, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        os.symlink(target, p)
+
+    def assertMoveAsks(self, src, dst):
+        self.assertAsks(["mv", "-n", "-T", src, dst], profile="write_worktree")
+
+    def assertMoves(self, src, dst):
+        self.assertAllows(["mv", "-n", "-T", src, dst], profile="write_worktree")
+
+    def test_a_link_is_compared_as_a_read_sees_it_before_and_after(self):
+        self.link("token.txt", "a.py")
+        self.link(".hidden", "src")
+        for src, dst in (("token.txt", "plain.txt"), (".hidden", "shown")):
+            self.assertMoveAsks(src, dst)
+
+    def test_link_members_of_a_moved_tree(self):
+        self.link("t1/token.txt", "../a.py")                  # moving the tree keeps the member's name
+        self.assertMoves("t1", "t9")
+        self.link(".t2/l.txt", "../a.py")                     # a member link under a dot directory
+        self.assertMoveAsks(".t2", "t2")
+        self.link(".t3/dirlink", "../src")                    # a directory link: every file under it is renamed with the tree
+        self.assertMoveAsks(".t3", "t3")
+
+    def test_a_relative_link_resolves_from_its_new_directory(self):
+        self.box.put("d/data.txt", "x\n")
+        self.box.put("e/data.txt", "x\n")
+        self.link("d/token.txt", "data.txt")
+        self.assertMoveAsks("d/token.txt", "e/plain.txt")
+
+    def test_a_link_directory_inside_a_hidden_directory_link(self):
+        self.box.put("real/x.py", "x = 1\n")
+        self.link("mid/sub", "../real")
+        self.link(".top", "mid")
+        self.assertMoveAsks(".top", "top")
+
+    def test_links_that_keep_the_sensitivity_stay_allowed(self):
+        self.link("l.txt", "a.py")
+        self.link("cfg.cfg", "a.py")
+        self.link("d/in.txt", "data.txt")
+        self.box.put("d/data.txt", "x\n")
+        self.link("d/out.txt", "../a.py")
+        self.link("sl", "src")
+        for src, dst in (("l.txt", "m.txt"), ("cfg.cfg", "old.cfg"), ("d", "d2")):
+            self.assertMoves(src, dst)
+
+
 if __name__ == "__main__":
     unittest.main()
