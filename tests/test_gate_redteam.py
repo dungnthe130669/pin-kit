@@ -236,5 +236,24 @@ class Renames(ShellBase):
             self.assertMoves(src, dst)
 
 
+class GlobPrefix(Base):
+    """RG-6."""
+    def test_a_relative_pattern_is_resolved_like_a_path(self):
+        out = os.path.join(self.box.root, "outside")
+        os.makedirs(os.path.join(out, "sub"))
+        self.box.put("src/inner/a.py", "x = 1\n")
+        os.symlink(out, os.path.join(self.box.wd, "lnk"))
+        os.symlink(out, os.path.join(self.box.wd, "src", "up"))
+        os.symlink("inner", os.path.join(self.box.wd, "src", "in"))
+        for args in ({"pattern": "lnk/*"}, {"pattern": "./lnk/sub/*"}, {"pattern": "lnk"}, {"pattern": "src/up/*"},
+                     {"pattern": "up/*", "path": "src"}):
+            d = self.box.decide(call("Glob", args), {"search_workdir"})
+            self.assertEqual((d["outcome"], d["reason_code"]), ("deny", "outside_grant"), args)
+            self.assertIn("read_outside_roots", d["capabilities"], args)
+        for args in ({"pattern": "src/in/*"}, {"pattern": "src/*.py"}, {"pattern": "**/*.py"}, {"pattern": "in/*", "path": "src"},
+                     {"pattern": "nothing/here/*"}):
+            self.assertEqual(self.box.decide(call("Glob", args), {"search_workdir"})["outcome"], "allow", args)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1328,7 +1328,7 @@ def confine(call, reg, ctx, local=None, out=None):
         if op == "search":
             raise SearchTooLarge("search exceeded the confine budget: narrow the path")
         raise
-    if op == "list" and "pattern" in args and _pattern_escapes(args["pattern"], cwd, allowed):
+    if op == "list" and "pattern" in args and _pattern_escapes(args["pattern"], _resolve(given[0], cwd)[1] if given else cwd, allowed):
         caps.add(c["outside_capability"][op])
     if op == "search":
         out["excludes"] = sorted(excludes)
@@ -1352,22 +1352,23 @@ def _multiply_linked(real):
     return stat.S_ISREG(st.st_mode) and st.st_nlink > 1
 
 
-def _pattern_escapes(pat, cwd, allowed):
-    """Glob pattern: a `..` component, `~` or NUL may leave the checked path -> outside; an absolute pattern's literal prefix
-    (components before the first glob metacharacter) must lie inside a read root."""
+def _pattern_escapes(pat, base, allowed):
+    """Glob pattern: a `..` component, `~` or NUL may leave the checked path -> outside; the literal prefix (components before the first
+    glob metacharacter), taken from `base` (the listed directory) when relative, must resolve inside a read root. NOT covered: a
+    symlink matched by a component that has a metacharacter (BACKLOG)."""
     if not (isinstance(pat, str) and len(pat) <= PATH_ARG_MAX):
         raise ValueError("a glob pattern must be a string of at most PATH_ARG_MAX characters")
     parts = pat.replace("\\", "/").split("/")
     if "\0" in pat or pat.startswith("~") or ".." in parts:
         return True
-    if not os.path.isabs(pat):
-        return False
     lit = []
     for part in parts:
         if _GLOB_META.search(part):
             break
         lit.append(part)
-    real = os.path.realpath("/".join(lit) or "/")
+    if not (os.path.isabs(pat) or lit):
+        return False                        # nothing literal to resolve: the listed directory itself is checked as the path argument
+    real = os.path.realpath(os.path.join(base, "/".join(lit)) if not os.path.isabs(pat) else "/".join(lit) or "/")
     return not any(_within(real, r) for r in allowed)
 
 
