@@ -124,5 +124,73 @@ def _sensitive_key_reference(key):
     return any("".join(toks[i:j]) in joined for i in range(len(toks)) for j in range(i + 1, len(toks) + 1))
 
 
+NPM = "//registry.example/:_auth" + "Token=" + "n" * 36
+SECRET_FILES = {".npmrc": NPM, "config/database.yml": "password: " + "p" * 12, ".kube/config": "token: " + "t" * 24}
+
+
+class ShellBase(Base):
+    def setUp(self):
+        super().setUp()
+        for rel, text in SECRET_FILES.items():
+            self.box.put(rel, text + "\n")
+        for rel in ("e.txt", "a.py", "b.py", "src/m.py", "src/n.py"):
+            self.box.put(rel, "x = 1\n")
+
+    def bsh(self, argv, profile="read_only", **kw):
+        return self.decide("mcp__kit__bsh", dict(kw, profile=profile, argv=argv))
+
+    def assertAsks(self, argv, cap="credentials", **kw):
+        d = self.bsh(argv, **kw)
+        self.assertNotEqual(d["outcome"], "allow", argv)
+        self.assertIn(cap, d["capabilities"], argv)
+
+    def assertAllows(self, argv, **kw):
+        d = self.bsh(argv, **kw)
+        self.assertEqual((d["outcome"], d["reason_code"]), ("allow", "within_policy"), (argv, d["capabilities"]))
+
+
+CONTENT_VERBS = (lambda f: ["diff", "-u", f, "e.txt"], lambda f: ["diff", "-u", "e.txt", f], lambda f: ["git", "diff", f],
+                 lambda f: ["git", "diff", "--", f], lambda f: ["git", "diff", "HEAD", "--", f],
+                 lambda f: ["git", "show", "HEAD", "--", f], lambda f: ["git", "show", f])
+
+
+class ReadOnlyOperands(ShellBase):
+    """RG-2."""
+    def test_content_verbs_judge_a_file_like_a_typed_read(self):
+        self.box.put("deploy/prod.cfg", "DB_PW=Zx81qLm2Vb7\n")
+        self.box.put("notes.md", NPM + "\n")
+        self.box.put("token.txt", "x\n")
+        os.symlink(".npmrc", os.path.join(self.box.wd, "link.txt"))
+        os.link(os.path.join(self.box.wd, "a.py"), os.path.join(self.box.wd, "hard.py"))
+        for f in list(SECRET_FILES) + ["deploy/prod.cfg", "notes.md", "token.txt", "link.txt", "hard.py"]:
+            self.assertIn("credentials", self.decide("Read", {"file_path": f})["capabilities"], f)
+            for verb in CONTENT_VERBS:
+                self.assertAsks(verb(f))
+
+    def test_content_verbs_judge_every_member_of_a_directory(self):
+        for argv in (["diff", "-u", "config", "e.txt"], ["diff", "-u", "src", "config"], ["git", "diff", "--", "config"],
+                     ["git", "diff", "."], ["git", "show", "HEAD", "--", "."], ["diff", "-u", ".kube", "src"]):
+            self.assertAsks(argv)
+
+    def test_history_paths_that_no_longer_exist_are_judged_by_name_and_type(self):
+        for f in ("old.cfg", "old/.npmrc", "gone/dir"):
+            self.assertAsks(["git", "show", "HEAD", "--", f])
+        self.assertAllows(["git", "show", "HEAD", "--", "gone.py"])
+
+    def test_name_only_verbs_apply_the_credential_path_rules(self):
+        self.box.put("token.txt", "x\n")
+        for verb in (["ls"], ["ls", "-l"], ["wc", "-c"], ["git", "status"], ["git", "ls-files"], ["git", "log", "--"]):
+            for f in (".npmrc", ".kube", ".kube/config", "token.txt"):
+                self.assertAsks(verb + [f])
+        self.assertAsks(["ls"], cwd=".kube")
+
+    def test_ordinary_calls_stay_allowed(self):
+        for argv in (["diff", "-u", "a.py", "b.py"], ["diff", "-q", "src", "e.txt"], ["wc", "-l", "a.py", "e.txt"], ["git", "diff"],
+                     ["git", "diff", "HEAD"], ["git", "diff", "--", "src"], ["git", "diff", "a.py"], ["git", "show", "HEAD"],
+                     ["ls"], ["ls", "-la", "src"], ["ls", "config"], ["wc", "-l", ".gitignore"], ["git", "status"], ["git", "log", "--oneline", "--", "src"],
+                     ["git", "ls-files", "."], ["git", "rev-parse", "HEAD"]):
+            self.assertAllows(argv)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -72,6 +72,7 @@ UNBOUNDED = "unbounded"
 BSH_PROFILES = ("read_only", "write_worktree", "build_test")
 BSH_PROFILE_CAP = {"read_only": "shell_read_only", "write_worktree": "shell_write_worktree", "build_test": "shell_build_test"}
 BSH_EXECUTABLES = {"read_only": frozenset(("git", "ls", "wc", "diff")), "write_worktree": frozenset(("mkdir", "mv"))}
+BSH_CONTENT_RULES = frozenset(("diff", "git-diff", "git-show"))    # rules whose output carries file content
 BSH_WRITE_PROFILES = ("write_worktree",)    # S1b: every operand and the cwd of these profiles' calls go through _bsh_write_caps (git control)
 BSH_GIT_VERBS = frozenset(("status", "diff", "log", "show", "ls-files", "rev-parse", "branch"))
 BSH_FLAG_KINDS = FLAG_KINDS + ("rev", "git_format")
@@ -1775,6 +1776,76 @@ def _bsh_resolve(args, reg):
     return frozenset(caps), r["id"]
 
 
+def _bsh_path_forms(cwd_lex, cwd_real, p):
+    """An operand lexically from the cwd, lexically from the cwd's realpath, and resolved (the last one is the realpath)."""
+    return (os.path.normpath(os.path.join(cwd_lex, p)), os.path.normpath(os.path.join(cwd_real, p)),
+            os.path.realpath(os.path.join(cwd_lex, p)))
+
+
+def _bsh_secret_file(forms, cr, allowed, budget):
+    """The typed-read credential rules (path patterns, name, and for an existing file type, second link and content) for the forms of
+    one operand; `forms[-1]` is the realpath."""
+    real = forms[-1]
+    if _cred_path(forms, cr, allowed) or _cred_name(forms, cr):
+        return True
+    return os.path.isfile(real) and (cred_type(forms, cr, allowed) or _multiply_linked(real)
+                                     or _content_hit(real, cr, budget, code_kv(forms, cr)))
+
+
+def _bsh_tree_sensitive(top, cr, allowed, budget):
+    """True when a file under a directory operand is credential-sensitive (_member_class): a tool given the directory can print any of
+    them. `.git` is not entered below the operand; links leading out of the roots are not followed (the runner's job, B13-S1 T5)."""
+    prune = _pruner_outward(lambda d: os.path.basename(d) == ".git", allowed)
+    for n, (p, link_dir) in enumerate(_search_walk(top, budget, prune), 1):
+        if n > cr["search_max_files"]:
+            raise ValueError("bounded_shell: a directory operand has more files than search_max_files")
+        budget.check()
+        real = os.path.realpath(p)
+        if not link_dir and not _outward(real, allowed) and _member_class(p, real, allowed, cr, budget):
+            return True
+    return False
+
+
+def _bsh_read_caps(args, reg, roots, local_rules):
+    """The path operands (and cwd) of a read_only bounded_shell call: -> {credentials} or empty. A verb that prints file content
+    (BSH_CONTENT_RULES) gets the typed Read's credential rules, a directory meaning every file under it; the other verbs print names or
+    counts and get the credential path and name patterns. Git revisions are not paths, but before `--` git takes an operand that exists
+    on disk as one. NOT covered (BACKLOG): what git prints from history or for no pathspec at all."""
+    m = bsh_match(args["argv"], args["profile"], reg)
+    if m is None:
+        return frozenset()
+    c = reg["confinement"]
+    allowed = [r for name in c["roots"]["read"] for r in roots[name]]
+    cr = dict(c["credentials"], _local=local_rules)
+    budget, hit = _Budget(), frozenset((c["credentials_capability"],))
+    cwd_lex = os.path.normpath(os.path.join(roots["workdir"][0], args.get("cwd", ".")))
+    cwd_real = os.path.realpath(cwd_lex)
+    if _cred_path((cwd_lex, cwd_real), cr, allowed):
+        return hit
+    rule, split = m["rule"], m["split"]
+    content, git = rule["id"] in BSH_CONTENT_RULES, rule["argv"][0] == "git"
+    if rule["operands"] == "revs":
+        return frozenset()
+    for i, p in enumerate(m["operands"]):
+        budget.check()
+        if rule["operands"] == "revs_then_paths" and not (split is not None and i >= split):
+            if split is not None or not os.path.lexists(os.path.join(cwd_lex, p)):
+                continue
+        forms = _bsh_path_forms(cwd_lex, cwd_real, p)
+        real = forms[-1]
+        if _cred_path(forms, cr, allowed) or _cred_name(forms, cr):
+            return hit
+        if not content:
+            continue
+        if os.path.isdir(real):
+            if not _outward(real, allowed) and _bsh_tree_sensitive(real, cr, allowed, budget):
+                return hit
+        # git reads a path that is gone from disk out of history: only its name and type are left to judge
+        elif _bsh_secret_file(forms, cr, allowed, budget) or (git and not os.path.exists(real) and cred_type(forms, cr, allowed)):
+            return hit
+    return frozenset()
+
+
 def _bsh_write_caps(args, reg, roots, local_rules):
     """B13 S1b (B13-S1-DECISIONS.md "S1b"): the confinement checks of a write-capable bounded_shell call (profile in BSH_WRITE_PROFILES).
     Every path operand (both `mv -n -T` operands, every `mkdir` operand, any path-valued flag) is resolved against the call's cwd in three
@@ -2029,6 +2100,8 @@ def analyze(call, reg, ctx):
             extra = frozenset(extra) | {reg["confinement"]["outside_capability"]["write"]}       # a symlinked cwd out of the workdir
         if args["profile"] in BSH_WRITE_PROFILES and NO_CAPABILITY not in caps:
             extra = frozenset(extra) | _bsh_write_caps(args, reg, roots, local[0])     # S1b: one resolver for every writer
+        if args["profile"] == "read_only" and NO_CAPABILITY not in caps:
+            extra = frozenset(extra) | _bsh_read_caps(args, reg, roots, local[0])
         if args["profile"] == "build_test" and not BSH_BUILD_TEST_ENABLED:
             caps = frozenset({NO_CAPABILITY})          # S1: refused whatever the probe says; a later stage adds the probe and flips this
     if NO_CAPABILITY not in caps:

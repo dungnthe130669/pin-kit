@@ -784,7 +784,9 @@ class OracleTests(unittest.TestCase):
                 cp1, _d1, f1 = pol.analyze(c, REG, ctx)
                 cp2, _d2, f2 = pol.analyze(c, reg2, ctx)
                 self.assertEqual((cp1, f1), (cp2, f2), (p, a))
-                self.assertEqual(cp1, cp, (p, a))                       # cwd is "." so analyze adds nothing to classify
+                # cwd is "." so analyze adds nothing to classify but the read_only operand credential rules (filesystem checks)
+                self.assertLessEqual(cp, cp1, (p, a))
+                self.assertLessEqual(cp1 - cp, {"credentials"} if p == RO else set(), (p, a))
                 d = b.decide(c, GRANTS, ctx=ctx)
                 if d["outcome"] == "allow":
                     n_allow += 1
