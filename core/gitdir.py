@@ -164,6 +164,18 @@ def _stat(p):
         raise GitdirError("cannot stat a path the resolver needs (errno %d)" % e.errno) from None
 
 
+def _realpath(p):
+    """os.path.realpath, raising GitdirError where the non-strict form would leave a link unresolved because its lstat failed (it takes
+    any error for "not a link", so a protected root would keep a name the write does not use). Absence (as _lstat) and a link loop keep
+    the non-strict answer: git finds nothing there either."""
+    try:
+        return os.path.realpath(p, strict=True)
+    except OSError as e:
+        if _absent(e.filename if isinstance(e.filename, str) else p, e) or e.errno == errno.ELOOP:
+            return os.path.realpath(p)
+        raise GitdirError("cannot resolve a path the resolver needs (errno %d)" % e.errno) from None
+
+
 def _read_small(p, limit):
     """Bytes of a regular file (followed), at most `limit`; anything else raises GitdirError."""
     try:
@@ -636,14 +648,14 @@ def _script_refs(text):
 
 
 def _forms(p):
-    return [os.path.normpath(p), os.path.realpath(p)]
+    return [os.path.normpath(p), _realpath(p)]
 
 
 def _scan(seeds, tops, g, out, check):
     """Protect the scripts the program files `seeds` (absolute) source or run, bounded (SOURCE_DEPTH levels, MAX_SCRIPTS files of at
     most MAX_SCRIPT_BYTES). Only files inside a worktree top or a writable root are scanned. Adds paths to `out`; -> a fail reason or
     None."""
-    queue, seen = [(os.path.realpath(x), 0) for x in seeds], set()
+    queue, seen = [(_realpath(x), 0) for x in seeds], set()
     while queue:
         p, d = queue.pop(0)
         if p in seen or d >= SOURCE_DEPTH:
@@ -675,7 +687,7 @@ def _scan(seeds, tops, g, out, check):
             cands = [pw[1]] if pw[0] == "abs" else [os.path.join(t, pw[1]) for t in tops] + [os.path.join(os.path.dirname(p), pw[1])]
             for c in cands:
                 out.extend(_forms(c))
-                queue.append((os.path.realpath(c), d + 1))
+                queue.append((_realpath(c), d + 1))
     return None
 
 
@@ -722,7 +734,7 @@ def _config_file_forms(p):
     none."""
     if not p or "\0" in p:
         return []
-    return list(dict.fromkeys((os.path.normpath(os.path.abspath(p)), os.path.realpath(p))))
+    return list(dict.fromkeys((os.path.normpath(os.path.abspath(p)), _realpath(p))))
 
 
 def global_state(environ=None, writable=None, check=None, allowlist=None):
@@ -790,7 +802,7 @@ def repo_resources(top, gitdir, g=None, lex_top=None):
     res = {"gitdir": gitdir, "commondir": gitdir, "hooks": None, "hooks_cfg": [], "programs": [], "fail": None}
     cf = os.path.join(gitdir, "commondir")
     if _lstat(cf) is not None:
-        res["commondir"] = os.path.realpath(os.path.join(gitdir, read_pointer(cf, "")))
+        res["commondir"] = _realpath(os.path.join(gitdir, read_pointer(cf, "")))
     common = res["commondir"]
     res["hooks"] = os.path.join(common, "hooks")
     entries = []
@@ -808,7 +820,7 @@ def repo_resources(top, gitdir, g=None, lex_top=None):
             if not value:
                 res["fail"] = "fail_closed:core_worktree"
             else:
-                tops.append(os.path.realpath(os.path.join(gitdir, value)))
+                tops.append(_realpath(os.path.join(gitdir, value)))
         elif (section, key) == ("core", "hookspath"):
             hooks = "" if value is None else value
         else:
@@ -829,7 +841,7 @@ def repo_resources(top, gitdir, g=None, lex_top=None):
             res["fail"] = res["fail"] or "fail_closed:global_hooks_path"
             hooks = None
     if hooks is not None:
-        res["hooks"] = [os.path.realpath(os.path.join(t, hooks)) for t in tops]
+        res["hooks"] = [_realpath(os.path.join(t, hooks)) for t in tops]
         res["hooks_cfg"] = [os.path.normpath(os.path.join(t, hooks)) for t in tops + ([lex_top] if lex_top else [])]
     if not isinstance(res["hooks"], list):
         res["hooks"] = [res["hooks"]]
@@ -889,9 +901,9 @@ def _enclosing_gitdir(a):
     if st is None:
         return None                                    # dangling symlink: git sees no repository here
     if stat.S_ISDIR(st.st_mode):
-        return os.path.realpath(dotgit)
+        return _realpath(dotgit)
     if stat.S_ISREG(st.st_mode):
-        return os.path.realpath(os.path.join(a, read_pointer(dotgit)))
+        return _realpath(os.path.join(a, read_pointer(dotgit)))
     raise GitdirError("a .git entry is neither a directory nor a pointer file")
 
 
@@ -930,7 +942,7 @@ def _reason(path, check, g, created=None):
         gst = _stat(gd)
         if gst is None or not stat.S_ISDIR(gst.st_mode):
             continue                                   # pointer to nothing: git refuses this repository
-        r = repo_resources(os.path.realpath(a), gd, g)
+        r = repo_resources(_realpath(a), gd, g)
         if _within_any(path, r["commondir"]):
             return "repo_commondir"
         if r["fail"]:
@@ -987,7 +999,7 @@ def _roots_for(f, check, g):
         gst = _stat(gd)
         if gst is None or not stat.S_ISDIR(gst.st_mode):
             continue
-        r = repo_resources(os.path.realpath(a), gd, g, lex_top=a)
+        r = repo_resources(_realpath(a), gd, g, lex_top=a)
         roots.append(("repo_commondir", r["commondir"]))
         roots.extend(("hooks_path", x) for x in r["hooks"] + r["hooks_cfg"])
         roots.extend(("config_program", x) for x in r["programs"])
@@ -1040,9 +1052,9 @@ def dir_mutation_reason(operands, check=None, writable=None, environ=None, walk_
         if not (isinstance(op, str) and os.path.isabs(op) and "\0" not in op):
             raise GitdirError("the resolver needs an absolute path")
         lex = os.path.normpath(op)
-        forms = [lex, os.path.join(os.path.realpath(os.path.dirname(lex)), os.path.basename(lex))]
+        forms = [lex, os.path.join(_realpath(os.path.dirname(lex)), os.path.basename(lex))]
         if os.path.lexists(lex):
-            forms.append(os.path.realpath(lex))
+            forms.append(_realpath(lex))
         forms = [os.path.normpath(x) for x in dict.fromkeys(forms)]
         for f in forms:
             r = _reason(f, check, g, idx)

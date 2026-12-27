@@ -355,6 +355,20 @@ class ResolverFilesystemErrors(Base):
         d = self.deep([])
         self.assertEqual(self.write(d + "/x")["reason_code"], "gate_error")
 
+    def test_an_unresolvable_link_on_the_hooks_path_parks(self):
+        r = os.path.join(os.path.realpath(self.box.wd), "r")
+        os.makedirs(os.path.join(r, "real", "hk"))
+        os.symlink(os.path.join("real", "hk"), os.path.join(r, "hl"))
+        gd = self.repo(r, "[core]\n\thooksPath = hl\n")
+        with open(os.path.join(r, ".git"), "w") as f:
+            f.write("gitdir: %s\n" % gd)
+        target = os.path.join(r, "real", "hk", "pre-commit")
+        self.assertEqual(self.write(target)["reason_code"], "rule.permission_edit")
+        for err in (errno.EIO, errno.EACCES, errno.ESTALE):
+            with failing(os.path.join(r, "hl"), err):
+                d = self.write(target)
+            self.assertEqual((d["outcome"], d["reason_code"]), ("park", "gate_error"), errno.errorcode[err])
+
     def test_absent_names_still_allow(self):
         r = os.path.join(os.path.realpath(self.box.wd), "r")
         os.makedirs(r)
