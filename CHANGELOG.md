@@ -5,8 +5,8 @@
 ## 0.25.26
 Fixes to the offline shadow replay (`kit-shadow replay`). **Beta. No gate, matcher, policy or registry change.**
 - **A tool call without a string name no longer ends the run:** such a row next to a read or search call failed an internal total check and no document was written. It is now counted in the profiles and left out of the credential-by-type measurement.
-- **SIGTERM cleans up:** the temp root, which holds recorded arguments in its throwaway logs, is now removed as after an error; the previous handler is put back and receives the signal. SIGKILL, an out-of-memory kill and other signals still leave it (SHADOW-MEASURE.md section 3).
-- **Long commands and paths take linear time:** the command's first-word label and the content guard's `realpath` were quadratic, so one long row could run far past `--max-seconds` (which is checked between calls). Both give the same answers as before.
+- **SIGTERM cleans up:** the temp root, which holds recorded arguments in its throwaway logs, is now removed. The signal stops the replay body and is held back during setup and cleanup; then the previous handler is put back and receives it (with the default handler the process ends by SIGTERM). SIGKILL, an out-of-memory kill and other signals still leave it (SHADOW-MEASURE.md section 3).
+- **Faster on long commands and paths:** the command's first-word label and the content guard's walk over a path outside its allowlist were quadratic, so one long row could run far past `--max-seconds` (which is checked between calls); both are now linear and give the same answers as before. A path inside the allowlist still goes to `os.path.realpath`, whose cost grows quadratically with the number of components.
 - **Documented, not changed:** a recorded command that names a file on the content guard's READ list gets that file opened and hashed (BACKLOG AUT-77).
 - **Tests:** `tests/test_shadow_replay.py` and `tests/test_shadow_fsguard.py`.
 

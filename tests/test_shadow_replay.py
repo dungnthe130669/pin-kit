@@ -1,11 +1,11 @@
 """B9 shadow replay (docs/autonomy/SHADOW-MEASURE.md section 6.2, SHADOW-DECISIONS.md S1-S7). Synthetic fixtures ONLY: every transcript here is
 under tests/fixtures/transcripts/shadow-*.synthetic.jsonl or built in a temp dir from templates. No test reads ~/.claude or a real transcript dir."""
-import atexit, glob, hashlib, itertools, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+import atexit, contextlib, glob, hashlib, itertools, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from unittest import mock
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, KIT)
 from core import autonomy_gate as gate, autonomy_policy as pol, safety  # noqa: E402
-from core import shadow_replay as sr  # noqa: E402
+from core import shadow_fsguard as fg, shadow_replay as sr  # noqa: E402
 
 FX = os.path.join(KIT, "tests", "fixtures", "transcripts")
 BIN = os.path.join(KIT, "bin", "kit-shadow")
@@ -972,6 +972,80 @@ class Termination(unittest.TestCase):
         self.assertEqual((len(seen), got), (1, [signal.SIGTERM]))
         self.assertIs(signal.getsignal(signal.SIGTERM), prev)
         self.assertEqual(os.listdir(tmp), [])
+
+    def _signal_at(self, patch, raises):
+        """One replay with SIGTERM delivered where `patch(fire)` puts it, over a previous handler that returns. -> calls observed."""
+        got, seen, fired = [], [], []
+        prev = lambda n, f: got.append(n)          # noqa: E731
+        old = signal.signal(signal.SIGTERM, prev)
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        self.addCleanup(lambda: [g.uninstall() for g in list(fg._ACTIVE)])
+        tmp = fresh("tmproot")
+        d = rows_corpus([use(0, "Read", {"file_path": "/srv/w/proj/a.md"})])
+        real_os = pol.os
+
+        def fire():
+            if not fired:
+                fired.append(True)
+                signal.raise_signal(signal.SIGTERM)
+        code = None
+        with mock.patch.object(tempfile, "tempdir", tmp), patch(fire):
+            try:
+                sr.replay([d], observe=lambda *a: seen.append(a[0]))
+            except SystemExit as e:
+                code = e.code
+            left = list(fg._ACTIVE)
+        self.assertEqual(code, 128 + signal.SIGTERM if raises else None)
+        self.assertEqual(os.listdir(tmp), [])
+        self.assertEqual((fired, got), ([True], [signal.SIGTERM]))
+        self.assertIs(signal.getsignal(signal.SIGTERM), prev)
+        self.assertEqual(left, [])
+        self.assertIs(pol.os, real_os)
+        return seen
+
+    def test_a_signal_just_after_the_temp_root_is_made(self):
+        def patch(fire):
+            real = tempfile.mkdtemp
+
+            def made(*a, **kw):
+                p = real(*a, **kw)
+                if kw.get("prefix") == "kit-shadow-":
+                    fire()
+                return p
+            return mock.patch.object(tempfile, "mkdtemp", made)
+        self.assertEqual(self._signal_at(patch, True), [])
+
+    def test_a_signal_just_after_the_handler_is_installed(self):
+        def patch(fire):
+            real = signal.signal
+
+            def install(n, h):
+                r = real(n, h)
+                fire()
+                return r
+            return mock.patch.object(signal, "signal", install)
+        self.assertEqual(self._signal_at(patch, True), [])
+
+    def test_a_signal_inside_the_guard_install(self):
+        def patch(fire):
+            class Active(list):
+                def append(self, g):
+                    super().append(g)
+                    fire()
+            return mock.patch.object(fg, "_ACTIVE", Active())
+        self.assertEqual(self._signal_at(patch, True), [])
+
+    def test_a_signal_just_before_the_removal(self):
+        def patch(fire):
+            real = sr._content_guard
+
+            @contextlib.contextmanager
+            def guard(*a):
+                with real(*a) as g:
+                    yield g
+                fire()
+            return mock.patch.object(sr, "_content_guard", guard)
+        self.assertTrue(self._signal_at(patch, False))
 
     def test_no_handler_is_installed_off_the_main_thread_or_over_an_ignored_signal(self):
         old = signal.getsignal(signal.SIGTERM)

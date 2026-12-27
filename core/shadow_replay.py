@@ -450,23 +450,31 @@ def _content_guard(tmp, reg, classification_only):
 
 @contextlib.contextmanager
 def _sigterm_cleans_up():
-    """For one replay, SIGTERM raises SystemExit so the temp root is removed as after any exception (one arriving during the removal
-    waits for it). Then the previous handler is put back and given the signal: with the default one the process still ends by SIGTERM.
-    Yields a function to call before the cleanup. Nothing is installed off the main thread, over an ignored signal or over a handler
-    not set from Python. SIGKILL, an out-of-memory kill and other signals still leave the temp root behind."""
-    got, cleaning = [], []
-    prev = signal.getsignal(signal.SIGTERM)
-    if threading.current_thread() is not threading.main_thread() or prev in (None, signal.SIG_IGN):
-        yield lambda: None
-        return
+    """For one replay. The SIGTERM handler records the signal and raises SystemExit only between `arm()` and `disarm()`, the replay
+    body, and only once; so setup and cleanup are never interrupted. A signal recorded before `arm()` makes `arm()` raise. At the end the
+    previous handler is put back and given any recorded signal: with the default one the process ends by SIGTERM. Yields (arm, disarm).
+    Nothing is installed off the main thread, over an ignored signal or over a handler not set from Python. SIGKILL, an out-of-memory
+    kill and other signals still leave the temp root behind."""
+    got, armed = [], []
 
     def stop(signum, frame):
         got.append(signum)
-        if len(got) == 1 and not cleaning:          # once: a second signal must not interrupt the unwinding
+        if armed:
+            armed.clear()                   # once: a second signal must not interrupt the unwinding
             raise SystemExit(128 + signum)
-    signal.signal(signal.SIGTERM, stop)
+
+    def arm():
+        armed.append(True)
+        if got:
+            armed.clear()
+            raise SystemExit(128 + signal.SIGTERM)
+    prev = signal.getsignal(signal.SIGTERM)
+    if threading.current_thread() is not threading.main_thread() or prev in (None, signal.SIG_IGN):
+        yield arm, armed.clear
+        return
     try:
-        yield lambda: cleaning.append(True)
+        signal.signal(signal.SIGTERM, stop)
+        yield arm, armed.clear
     finally:
         signal.signal(signal.SIGTERM, prev)
         if got:
@@ -488,17 +496,20 @@ def replay(dirs, profiles=PROFILES, max_files=2000, max_calls=200000, max_second
     extra_read_roots = check_extra_roots(extra_read_roots)
     reg = pol.load_registry()
     ep = reg["exec_profiles"]
-    with _sigterm_cleans_up() as cleaning_up:
+    with _sigterm_cleans_up() as (arm, disarm):
         tmp = tempfile.mkdtemp(prefix="kit-shadow-")
         try:
             with _skip_deployment_check(classification_only), _no_durability(not fsync), _content_guard(tmp, reg, classification_only) as guard:
-                doc = _replay(dirs, tuple(profiles), max_files, max_calls, max_seconds, observe, t0, reg, ep, tmp, agent_config_dir,
-                              (since, until), (progress_every or 0), progress_out, extra_read_roots, bash_coverage, guard)
+                try:
+                    arm()
+                    doc = _replay(dirs, tuple(profiles), max_files, max_calls, max_seconds, observe, t0, reg, ep, tmp, agent_config_dir,
+                                  (since, until), (progress_every or 0), progress_out, extra_read_roots, bash_coverage, guard)
+                finally:
+                    disarm()
             doc["classification_only"] = bool(classification_only)
             doc["fsync"] = bool(fsync)
             return doc
         finally:
-            cleaning_up()
             shutil.rmtree(tmp, ignore_errors=True)
 
 

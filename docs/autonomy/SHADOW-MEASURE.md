@@ -138,12 +138,15 @@ Read-only: transcripts opened read-only; the tool refuses an `--out` path inside
 place anything is written besides `--out`.
 
 The throwaway decision and escalation logs under the temp root hold each call's arguments as recorded (command text, working directory,
-paths). SIGTERM runs the same cleanup as an error and the process then ends by SIGTERM (when the replay runs on the main thread and the
-signal is not ignored). SIGKILL, an out-of-memory kill, a power loss and other signals (for example SIGHUP or SIGQUIT) leave the
+paths). On SIGTERM (main thread, signal not ignored, previous handler set from Python or the default) the replay body stops with
+SystemExit and the temp root is removed; a signal during setup or cleanup is held until it is safe. The previous handler is then put back
+and receives the signal: with the default handler, as in the CLI, the process ends by SIGTERM; a Python handler receives it instead, and
+if it returns, `replay()` raises SystemExit, or returns normally when the signal came after the body. SIGKILL, an out-of-memory kill, a power loss and other signals (for example SIGHUP or SIGQUIT) leave the
 `kit-shadow-*` directory (mode 0700) under `TMPDIR` with that text: remove it by hand after such an end.
 
-`--max-seconds` is checked between calls, so one call runs to its end. The replay's own per-call steps grow linearly with the length of
-a command or path; a path the gate finds too long is counted `gate_error`.
+`--max-seconds` is checked between calls, so one call runs to its end. The first-word label of a command and the content guard's walk
+over a path outside its allowlist grow linearly with length. A path inside the allowlist still goes to `os.path.realpath`, whose cost
+grows quadratically with the number of components. A path the gate finds too long is counted `gate_error`.
 
 ## 4. KPIs: computable from a replay vs. needing a live run
 
