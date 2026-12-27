@@ -166,9 +166,9 @@ def _stat(p):
 
 
 def _realpath(p):
-    """os.path.realpath (non-strict) resolved component by component, so that no error is taken for "not a link": an absent component
-    (as _lstat) is kept as text and resolution goes on, as realpath does; a link loop (over MAX_LINK_HOPS links) keeps the rest as text,
-    as git finds nothing there; any other lstat or readlink error raises GitdirError. The same on every Python version."""
+    """os.path.realpath (non-strict), after a walk that raises GitdirError on any lstat or readlink error which realpath would take for
+    "not a link". The walk goes component by component: an absent component (as _lstat) is kept as text and it goes on; more than
+    MAX_LINK_HOPS links is a loop, where it stops. It only looks for errors: the name returned is realpath's, on every Python version."""
     out, todo, hops = "/", (p if p.startswith("/") else os.getcwd() + "/" + p).split("/")[::-1], 0
     while todo:
         c = todo.pop()
@@ -184,7 +184,7 @@ def _realpath(p):
             continue
         hops += 1
         if hops > MAX_LINK_HOPS:
-            return os.path.join(nxt, *[x for x in reversed(todo) if x])
+            break
         try:
             target = os.readlink(nxt)
         except OSError as e:
@@ -192,7 +192,7 @@ def _realpath(p):
         if target.startswith("/"):
             out = "/"
         todo.extend(target.split("/")[::-1])
-    return out
+    return os.path.realpath(p)
 
 
 def _read_small(p, limit):

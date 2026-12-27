@@ -414,6 +414,16 @@ class ResolverFilesystemErrors(Base):
             p = os.path.join(r, rel)
             self.assertEqual(gitdir._realpath(p), os.path.realpath(p), rel)
 
+    def test_self_referring_links_keep_the_name_of_os_path_realpath(self):
+        from core import gitdir
+        t = os.path.join(os.path.realpath(self.box.wd), "loops")
+        for i, (target, rel) in enumerate((("b/../d", "d/d/.."), ("c/../d/../c", "d/a/c"))):
+            top = os.path.join(t, str(i))
+            os.makedirs(top)
+            os.symlink(target, os.path.join(top, "d"))
+            path = os.path.join(top, rel)
+            self.assertEqual(gitdir._realpath(path), os.path.realpath(path), target)
+
     def test_absent_names_still_allow(self):
         r = os.path.join(os.path.realpath(self.box.wd), "r")
         os.makedirs(r)
