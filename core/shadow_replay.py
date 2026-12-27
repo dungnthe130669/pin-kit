@@ -754,7 +754,10 @@ def _by_type(call, ctx, reg, cbt):
         cf = (reg["tools"].get(cls) or {}).get("confine")
         if not cf or cf["op"] not in ("read", "search"):
             return
-        cbt["denominator"] += 1
+    except Exception:  # noqa: BLE001 - not a read/search call (e.g. a tool name that is not a string): outside this measurement
+        return
+    cbt["denominator"] += 1
+    try:
         given = [args[a] for a in cf["args"] if a in args]
         if not given:
             cbt["not_evaluable"] += 1

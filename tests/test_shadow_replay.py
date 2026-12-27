@@ -872,5 +872,33 @@ class ReadCauseByRootsMode(unittest.TestCase):
         self.assertEqual((r["modes"]["fixed_sample"]["within_policy"], r["modes"]["fixed_sample"]["read_outside_roots"]), (1, 1))   # b.output does not match: no root
 
 
+def use(i, name, inp, cwd="/srv/w/proj"):
+    """One assistant row with one tool_use; `name` None = the block has no `name` key."""
+    b = {"type": "tool_use", "id": "u%d" % i, "input": inp}
+    if name is not None:
+        b["name"] = name
+    return {"type": "assistant", "sessionId": "s", "cwd": cwd, "timestamp": "2026-05-01T00:00:00Z", "message": {"id": "m%d" % i, "content": [b]}}
+
+
+def rows_corpus(rows):
+    d = fresh("in")
+    wr(os.path.join(d, "t.jsonl"), "".join(json.dumps(r) + "\n" for r in rows))
+    return d
+
+
+class UnusableToolName(unittest.TestCase):
+    def test_a_row_without_a_string_name_is_counted_and_the_totals_add_up(self):
+        read = use(0, "Read", {"file_path": "/srv/w/proj/a.md"})
+        for name in (5, None, ["Read"], {"n": "Read"}):
+            p, doc, _ = replay([rows_corpus([read, use(1, name, {})])])
+            self.assertEqual(p.returncode, 0, (name, p.stderr))
+            self.assertEqual(doc["corpus"]["tool_calls"], 2, name)
+            for prof, pp in doc["profiles"].items():
+                self.assertEqual(sum(pp["by_reason_code"].values()), 2, (name, prof))
+            rate = doc["kpi"]["credential_by_type_rate"]
+            self.assertEqual((rate["denominator"], rate["not_evaluable"]), (1, 0), name)
+            self.assertEqual(doc["kpi"]["credential_by_type_by_extension"]["denominator_total"], 1, name)
+
+
 if __name__ == "__main__":
     unittest.main()
