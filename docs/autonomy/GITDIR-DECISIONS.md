@@ -733,3 +733,28 @@ documented equivalent from S1b.
 - How often real hosts have a global absolute hooksPath, a dotfiles workdir holding the global config, or attached-option program
   values (the F2-F4 preconditions); the false-positive effect of F4's fail-closed forms on real configs beyond the 40-operation sample.
 - Any real executor or the B13 runner: only gate decisions were tested; the review repros perform the writes themselves.
+
+## Link targets (0.25.27)
+
+A file git reads through a symlink is judged by the link's target as well, whether the target exists or not (`os.path.realpath`,
+non-strict, gives the target's name either way; the resolution walk of 0.25.25 still parks on an error other than absence):
+- every symlink entry at the top of an enclosing repository's gitdir and common dir (`config`, `config.worktree`, `commondir`, `HEAD`,
+  `hooks`, `info`, `objects`, `refs`, `packed-refs`, ...): its target gets the reason of that directory (`repo_gitdir`, `repo_commondir`);
+- every symlink entry of each effective hooks directory (default `<commondir>/hooks`, a configured `core.hooksPath`): `hooks_path`;
+- an ancestor's `.git` entry that is a symlink, to a directory or to a pointer file: `dotgit`.
+`dir_mutation_reason` gets the same roots (an operand containing such a target). A listing error other than absence, or a listing of more
+than `DIR_WALK_MAX` entries, parks `gate_error`. Checked with git 2.43.0 in a scratch directory: git reads a dangling-then-written config
+target, a chain of links, a hooks directory link, a hook entry link (default and `core.hooksPath` directories), an `info` link, a common
+dir config link from a linked worktree, `config.worktree` (`git config --show-origin`), and a `.git` link to a pointer file. A `HEAD` link
+whose target is outside `refs/` makes git refuse the repository; its target is protected anyway (over-protection).
+
+**Limits (stated).** A link target outside every enclosing worktree is the L1 limit (the walk goes up from the written path, so it never
+visits the repository holding the link); pinned by `test_known_limit_a_link_target_outside_every_enclosing_worktree`. Symlinks deeper in the
+gitdir (`objects/info/alternates`, entries under `refs/`) are not followed: git reads objects and refs through them, not config or
+programs. The link entries of a system/global absolute hooks directory are covered only for a path inside a repository (where
+that directory is the repository's hooks directory). A hook script that runs another worktree file by name (not a link) stays R-EXEC (AUT-69).
+
+**Newly parks.** A write to the target of any such link inside the repository's worktree, for example the shared files behind a hook
+symlinked from `.git/hooks` to a tracked script (`.git/hooks/pre-commit -> ../../scripts/pre-commit`: editing `scripts/pre-commit` now
+needs a human), and writes into a directory that a gitdir entry links to. Tests: `tests/test_gate_redteam.py` `ResolverLinkTargets`,
+written first (6 of 7 failing before the change; the limit pin passed).

@@ -20,6 +20,8 @@ A path is protected when (first reason wins):
   key in the repository's own config, or a system/global value that cannot be resolved: S1c2 G4), `hooks_path` (inside the effective
   hooks directory: the last `core.hooksPath` of system, global and local config, relative to the worktree top, else
   `<commondir>/hooks`), `config_program` (a program file a system/global value resolves to inside the worktree, or a script it sources).
+- link targets, present or not: a symlink entry of an enclosing repository's gitdir (`repo_gitdir`) or common dir (`repo_commondir`)
+  or of its hooks directory (`hooks_path`), and an ancestor's `.git` that is a symlink (`dotgit`): git reads the file through the link.
 - `config_program` also for an absolute program path of a system/global value (and the scripts it sources), in or outside a repository.
 S1c3: a code-bearing config entry whose complete value EXACTLY equals an entry of the registry's `git_config_allowlist` (passed in as
 `allowlist=`, see compile_allowlist) does not flag, in any scope; without `allowlist` the strict S1c2 behaviour applies.

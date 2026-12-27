@@ -2,6 +2,14 @@
 
 > `<private-sha>` / `<private-ci-run>` mark a commit / CI run of the project's private history (not reproducible here).
 
+## 0.25.27
+Fix to the git control resolver (`core/gitdir.py`), shared by typed writes and bounded-shell write operands. **Beta. Every change makes a decision stricter; some writes that were allowed now need a human.**
+- **A file git reads through a symlink is judged by its target:** a symlink entry of an enclosing repository's git directory or common directory (`config`, `config.worktree`, `commondir`, `hooks`, `info`, ...), a symlink entry of a hooks directory, and a `.git` entry that is a symlink now protect their target, whether it exists yet or not. Before, a write to such a target inside the worktree was allowed while a write to the file git names parked. Directory mutations (`dir_mutation_reason`) see the same targets.
+- **Now parks that did not before:** a write to such a target inside the worktree, for example a tracked script that `.git/hooks/pre-commit` links to; a write in a repository whose git directory, common directory or hooks directory cannot be listed, or lists more than 10000 entries (`gate_error`).
+- **Not covered:** a link target outside every enclosing worktree (limit L1 in docs/autonomy/GITDIR-DECISIONS.md), symlinks below the top of the git directory.
+- **No registry change:** `policy_revision` is unchanged.
+- **Tests:** `tests/test_gate_redteam.py` `ResolverLinkTargets` (in `make adversarial`), written first and failing before the fix.
+
 ## 0.25.26
 Fixes to the offline shadow replay (`kit-shadow replay`). **Beta. No gate, matcher, policy or registry change.**
 - **A tool call without a string name no longer ends the run:** such a row next to a read or search call failed an internal total check and no document was written. It is now counted in the profiles and left out of the credential-by-type measurement.
