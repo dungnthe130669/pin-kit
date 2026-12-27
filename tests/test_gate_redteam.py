@@ -369,6 +369,51 @@ class ResolverFilesystemErrors(Base):
                 d = self.write(target)
             self.assertEqual((d["outcome"], d["reason_code"]), ("park", "gate_error"), errno.errorcode[err])
 
+    def test_an_unresolvable_link_after_a_missing_name_parks(self):
+        r = os.path.join(os.path.realpath(self.box.wd), "r")
+        os.makedirs(os.path.join(r, "real", "hk"))
+        os.symlink(os.path.join("real", "hk"), os.path.join(r, "hl"))
+        gd = self.repo(r, "[core]\n\thooksPath = missing/../hl\n")
+        with open(os.path.join(r, ".git"), "w") as f:
+            f.write("gitdir: %s\n" % gd)
+        target = os.path.join(r, "real", "hk", "pre-commit")
+        self.assertEqual(self.write(target)["reason_code"], "rule.permission_edit")
+        for err in (errno.EIO, errno.EACCES):
+            with failing(os.path.join(r, "hl"), err):
+                d = self.write(target)
+            self.assertEqual((d["outcome"], d["reason_code"]), ("park", "gate_error"), errno.errorcode[err])
+
+    def test_a_link_that_cannot_be_read_parks(self):
+        from core import gitdir
+        r = os.path.join(os.path.realpath(self.box.wd), "r")
+        os.makedirs(os.path.join(r, "real"))
+        os.symlink("real", os.path.join(r, "lnk"))
+        real_readlink = os.readlink
+
+        def broken(p, *a, **kw):
+            if os.path.normpath(os.fspath(p)) == os.path.join(r, "lnk"):
+                raise OSError(errno.EIO, os.strerror(errno.EIO), p)
+            return real_readlink(p, *a, **kw)
+        for p in (os.path.join(r, "lnk", "x"), os.path.join(r, "missing", "..", "lnk", "x")):
+            self.assertEqual(gitdir._realpath(p), os.path.join(r, "real", "x"))
+            with mock.patch.object(os, "readlink", broken), self.assertRaises(gitdir.GitdirError):
+                gitdir._realpath(p)
+
+    def test_resolution_matches_realpath_where_nothing_fails(self):
+        from core import gitdir
+        r = os.path.join(os.path.realpath(self.box.wd), "r")
+        os.makedirs(os.path.join(r, "a", "b"))
+        os.symlink("a/b", os.path.join(r, "l1"))
+        os.symlink(os.path.join(r, "l1"), os.path.join(r, "l2"))
+        os.symlink("../..", os.path.join(r, "a", "b", "up"))
+        os.symlink("loop2", os.path.join(r, "loop1"))
+        os.symlink("loop1", os.path.join(r, "loop2"))
+        os.symlink("nowhere/x", os.path.join(r, "dangling"))
+        for rel in ("l1", "l2/c", "l2/../x", "a/b/up/a", "missing/../l1", "missing/x/../../l2", "dangling/y", "a/./b//c", ".", "..",
+                    "l1/up/l2/up", "loop1/x"):
+            p = os.path.join(r, rel)
+            self.assertEqual(gitdir._realpath(p), os.path.realpath(p), rel)
+
     def test_absent_names_still_allow(self):
         r = os.path.join(os.path.realpath(self.box.wd), "r")
         os.makedirs(r)

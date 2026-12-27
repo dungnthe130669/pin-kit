@@ -35,6 +35,7 @@ import unicodedata
 MAX_DEPTH = 256                     # path components
 PATH_LIMIT = 4096                   # bytes with the NUL (Linux PATH_MAX): a longer absolute name fails ENAMETOOLONG
 NAME_LIMIT = 255                    # bytes per component (Linux NAME_MAX)
+MAX_LINK_HOPS = 40                  # links followed in one resolution (Linux MAXSYMLINKS): more reads as a loop
 MAX_POINTER_BYTES = 4096            # `.git` pointer file, `commondir`
 MAX_CONFIG_BYTES = 1 << 20          # one config file
 POINTER_NAMES = frozenset({"commondir", "gitdir"})
@@ -165,15 +166,33 @@ def _stat(p):
 
 
 def _realpath(p):
-    """os.path.realpath, raising GitdirError where the non-strict form would leave a link unresolved because its lstat failed (it takes
-    any error for "not a link", so a protected root would keep a name the write does not use). Absence (as _lstat) and a link loop keep
-    the non-strict answer: git finds nothing there either."""
-    try:
-        return os.path.realpath(p, strict=True)
-    except OSError as e:
-        if _absent(e.filename if isinstance(e.filename, str) else p, e) or e.errno == errno.ELOOP:
-            return os.path.realpath(p)
-        raise GitdirError("cannot resolve a path the resolver needs (errno %d)" % e.errno) from None
+    """os.path.realpath (non-strict) resolved component by component, so that no error is taken for "not a link": an absent component
+    (as _lstat) is kept as text and resolution goes on, as realpath does; a link loop (over MAX_LINK_HOPS links) keeps the rest as text,
+    as git finds nothing there; any other lstat or readlink error raises GitdirError. The same on every Python version."""
+    out, todo, hops = "/", (p if p.startswith("/") else os.getcwd() + "/" + p).split("/")[::-1], 0
+    while todo:
+        c = todo.pop()
+        if c in ("", "."):
+            continue
+        if c == "..":
+            out = os.path.dirname(out)
+            continue
+        nxt = os.path.join(out, c)
+        st = _lstat(nxt)
+        if st is None or not stat.S_ISLNK(st.st_mode):
+            out = nxt
+            continue
+        hops += 1
+        if hops > MAX_LINK_HOPS:
+            return os.path.join(nxt, *[x for x in reversed(todo) if x])
+        try:
+            target = os.readlink(nxt)
+        except OSError as e:
+            raise GitdirError("cannot read a link the resolver needs (errno %d)" % e.errno) from None
+        if target.startswith("/"):
+            out = "/"
+        todo.extend(target.split("/")[::-1])
+    return out
 
 
 def _read_small(p, limit):
