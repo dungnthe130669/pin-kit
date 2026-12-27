@@ -20,8 +20,10 @@ A path is protected when (first reason wins):
   key in the repository's own config, or a system/global value that cannot be resolved: S1c2 G4), `hooks_path` (inside the effective
   hooks directory: the last `core.hooksPath` of system, global and local config, relative to the worktree top, else
   `<commondir>/hooks`), `config_program` (a program file a system/global value resolves to inside the worktree, or a script it sources).
-- link targets, present or not: a symlink entry of an enclosing repository's gitdir (`repo_gitdir`) or common dir (`repo_commondir`)
-  or of its hooks directory (`hooks_path`), and an ancestor's `.git` that is a symlink (`dotgit`): git reads the file through the link.
+- link targets, present or not: a symlink entry of an enclosing repository's gitdir (`repo_gitdir`), common dir, their `info` dirs
+  or a nested gitdir (`worktrees/<id>`, `modules/<name>`: `repo_commondir`), of its hooks directory (`hooks_path`), and an ancestor's
+  `.git` that is a symlink (`dotgit`): git reads the file through the link. For every path: a symlink entry of an absolute
+  system/global hooks directory (`hooks_path`) and a symlink under an absolute system/global program directory (`config_program`).
 - `config_program` also for an absolute program path of a system/global value (and the scripts it sources), in or outside a repository.
 S1c3: a code-bearing config entry whose complete value EXACTLY equals an entry of the registry's `git_config_allowlist` (passed in as
 `allowlist=`, see compile_allowlist) does not flag, in any scope; without `allowlist` the strict S1c2 behaviour applies.
@@ -213,6 +215,71 @@ def _link_targets(d, limit=DIR_WALK_MAX):
         st = _lstat(os.path.join(d, name))
         if st is not None and stat.S_ISLNK(st.st_mode):
             out.append(_realpath(os.path.join(d, name)))
+    return out
+
+
+def _tree_link_targets(top, limit=DIR_WALK_MAX):
+    """Realpath of every symlink under directory `top` (followed itself, links inside not followed), e.g. a global `init.templateDir`
+    whose hook links git copies into each new repository. Not a directory: none. A listing error or over `limit` entries raises."""
+    st = _stat(top)
+    if st is None or not stat.S_ISDIR(st.st_mode):
+        return []
+    out, stack, n = [], [top], 0
+    while stack:
+        d = stack.pop()
+        try:
+            names = os.listdir(d)
+        except OSError as e:
+            raise GitdirError("cannot list a directory the resolver needs (errno %d)" % e.errno) from None
+        n += len(names)
+        if n > limit:
+            raise GitdirError("directory listing over %d entries" % limit)
+        for name in names:
+            est = _lstat(os.path.join(d, name))
+            if est is not None and stat.S_ISLNK(est.st_mode):
+                out.append(_realpath(os.path.join(d, name)))
+            elif est is not None and stat.S_ISDIR(est.st_mode):
+                stack.append(os.path.join(d, name))
+    return out
+
+
+def _gitdir_links(gitdir, common, limit=DIR_WALK_MAX):
+    """[(reason, target)] for the link entries git reads through in a repository's metadata: the top of the gitdir (`repo_gitdir`) and of
+    the common dir, their `info` directories, and every nested gitdir under them (`worktrees/<id>`, `modules/<name>` at any depth, each
+    with its own `info`, `worktrees`, `modules`): `repo_commondir`. Each directory is scanned once (by realpath); the walk under `modules`
+    does not follow links and stops at a directory holding `HEAD`. A listing over `limit` entries, or more than `limit` entries in the walks
+    under `worktrees` and `modules` together, raises GitdirError."""
+    out, seen, queue, n = [], set(), [("repo_gitdir", gitdir), ("repo_commondir", common)], 0
+    while queue:
+        kind, d = queue.pop(0)
+        rd = _realpath(d)
+        if rd in seen:
+            continue
+        seen.add(rd)
+        for x in (d, os.path.join(d, "info")):
+            out.extend((kind, y) for y in _link_targets(x, limit))
+        for sub in ("worktrees", "modules"):
+            stack = [os.path.join(d, sub)]
+            while stack:
+                x = stack.pop()
+                st = _lstat(x)
+                if st is None or not stat.S_ISDIR(st.st_mode):
+                    continue
+                if sub == "modules" and x != os.path.join(d, sub) and _lstat(os.path.join(x, "HEAD")) is not None:
+                    queue.append(("repo_commondir", x))
+                    continue
+                try:
+                    names = os.listdir(x)
+                except OSError as e:
+                    raise GitdirError("cannot list a directory the resolver needs (errno %d)" % e.errno) from None
+                n += len(names)
+                if n > limit:
+                    raise GitdirError("directory listing over %d entries" % limit)
+                for name in names:
+                    if sub == "worktrees":
+                        queue.append(("repo_commondir", os.path.join(x, name)))
+                    else:
+                        stack.append(os.path.join(x, name))
     return out
 
 
@@ -791,7 +858,7 @@ def global_state(environ=None, writable=None, check=None, allowlist=None):
     env = os.environ if environ is None else environ
     check = check or (lambda: None)
     g = {"fail": None, "hooks": None, "home": env.get("HOME"), "writable": [os.path.normpath(w) for w in (writable or ())],
-         "rel": [], "abs_res": [], "scanned": 0, "allow": frozenset(allowlist or ()), "abs_hooks": [], "config_files": []}
+         "rel": [], "abs_res": [], "scanned": 0, "allow": frozenset(allowlist or ()), "abs_hooks": [], "abs_hook_links": [], "config_files": []}
     absolute = []
     for _scope, p in scope_files(env):
         check()
@@ -825,12 +892,13 @@ def global_state(environ=None, writable=None, check=None, allowlist=None):
                 else:
                     g["fail"] = g["fail"] or "fail_closed:global_cwd_relative"
     for path in absolute:
-        g["abs_res"].extend(_forms(path))
+        g["abs_res"].extend(_forms(path) + _tree_link_targets(path))
     h = g["hooks"]                                     # R1 F2: an absolute (or `~/`) system/global hooks dir is a root for EVERY path
     if h and h.startswith("~") and g["home"] is not None and (h == "~" or h.startswith("~/")):
         h = g["home"] + h[1:]
     if h and h.startswith("/"):
         g["abs_hooks"] = list(dict.fromkeys(_forms(h)))
+        g["abs_hook_links"] = list(dict.fromkeys(t for x in g["abs_hooks"] for t in _link_targets(x)))
     r = _scan(absolute, [], g, g["abs_res"], check)
     if r:
         g["fail"] = g["fail"] or r
@@ -903,8 +971,7 @@ def repo_resources(top, gitdir, g=None, lex_top=None):
     r = _scan(seeds, tops, g, res["programs"], lambda: None)
     if r:
         res["fail"] = res["fail"] or r
-    res["linked"] = ([("repo_gitdir", t) for t in _link_targets(gitdir)] + [("repo_commondir", t) for t in _link_targets(common)]
-                     + [("hooks_path", t) for h in res["hooks"] for t in _link_targets(h)])
+    res["linked"] = _gitdir_links(gitdir, common) + [("hooks_path", t) for h in dict.fromkeys(res["hooks"]) for t in _link_targets(h)]
     return res
 
 
@@ -1005,7 +1072,7 @@ def _reason(path, check, g, created=None):
         for kind, t in r["linked"]:
             if _within_any(path, t):
                 return kind
-    if any(_within_any(path, h) for h in g["abs_hooks"]):
+    if any(_within_any(path, h) for h in g["abs_hooks"] + g["abs_hook_links"]):
         return "hooks_path"                            # R1 F2: the system/global absolute hooks dir, in or outside a repository
     if any(_within_any(path, f) for f in g["config_files"]):
         return "config_file"                           # R1 F3: the system/global config files themselves
@@ -1037,7 +1104,7 @@ def _roots_for(f, check, g):
     """Protected roots an operand `f` may contain: every repository whose top is `f` or an ancestor of it (its `.git`, gitdir, common
     dir, hooks dir in configured AND real form, program files), plus the absolute system/global program files and hooks dir."""
     roots = [("config_program", p) for p in g["abs_res"]]
-    roots.extend(("hooks_path", x) for x in g["abs_hooks"])          # the same list _reason uses (R1 F2: one source, they agree)
+    roots.extend(("hooks_path", x) for x in g["abs_hooks"] + g["abs_hook_links"])          # the same list _reason uses (R1 F2: one source, they agree)
     roots.extend(("config_file", x) for x in g["config_files"])      # R1 F3
     parts = [x for x in f.split("/") if x]
     if len(parts) > MAX_DEPTH:

@@ -516,6 +516,90 @@ class ResolverLinkTargets(Base):
         self.assertEqual(gitdir.dir_mutation_reason([os.path.join(self.r, "sub")], environ=env), "dir_contains:repo_gitdir")
         self.assertIsNone(gitdir.dir_mutation_reason([os.path.join(self.r, "other")], environ=env))
 
+    def test_link_entries_one_level_down_that_git_reads(self):
+        self.link(".git/info/attributes", "../../attrs")
+        self.assertParks("attrs")
+        self.put(".git/worktrees/w/HEAD", "ref: refs/heads/w\n")
+        self.link(".git/worktrees/w/commondir", "../../../cd")
+        self.assertParks("cd")
+        for name in ("sm", "a/b"):
+            for d in ("objects", "refs"):
+                os.makedirs(os.path.join(self.r, ".git", "modules", name, d))
+            self.put(".git/modules/%s/HEAD" % name, "ref: refs/heads/main\n")
+            self.link(".git/modules/%s/config" % name, os.path.join(self.r, name.replace("/", "-") + ".cfg"))
+            self.assertParks(name.replace("/", "-") + ".cfg")
+        self.assertEqual(self.outcome("plain.txt"), ("allow", "within_policy"))
+
+    def test_each_metadata_directory_is_listed_once(self):
+        from core import gitdir
+        seen, real_listdir = [], os.listdir
+
+        def counting(p="."):
+            seen.append(os.path.normpath(os.fspath(p)))
+            return real_listdir(p)
+        with mock.patch.object(os, "listdir", counting):
+            gitdir.repo_resources(self.r, os.path.join(self.r, ".git"), gitdir.global_state({"GIT_CONFIG_NOSYSTEM": "1",
+                                                                                               "GIT_CONFIG_GLOBAL": "/dev/null"}))
+        self.assertIn(os.path.join(self.r, ".git"), seen)
+        self.assertEqual(len(seen), len(set(seen)), seen)
+
+    def test_a_hooks_directory_over_the_entry_limit_parks(self):
+        from core import gitdir
+        h = os.path.join(self.r, ".git", "hooks")
+        os.makedirs(h)
+        for i in range(gitdir.DIR_WALK_MAX + 1):
+            open(os.path.join(h, "e%d" % i), "w").close()
+        self.assertEqual(self.outcome("plain.txt"), ("park", "gate_error"))
+
+    def global_hooks_env(self, hooks):
+        cfg = os.path.join(self.box.root, "global.cfg")
+        with open(cfg, "w") as f:
+            f.write("[core]\n\thooksPath = %s\n" % hooks)
+        return {"HOME": self.box.root, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": cfg}
+
+    def test_link_entries_of_a_global_hooks_directory_outside_every_repository(self):
+        from core import gitdir
+        hooks = os.path.join(self.box.root, "central-hooks")
+        os.makedirs(hooks)
+        wd = os.path.realpath(self.box.wd)
+        os.symlink(os.path.join(wd, "payload.sh"), os.path.join(hooks, "pre-commit"))
+        env = self.global_hooks_env(hooks)
+        with mock.patch.dict(os.environ, env, clear=True):
+            d = self.decide("Write", {"file_path": os.path.join(wd, "payload.sh"), "content": "x"})
+            self.assertEqual((d["outcome"], d["reason_code"]), ("park", "rule.permission_edit"))
+            d = self.decide("Write", {"file_path": os.path.join(wd, "plain.txt"), "content": "x"})
+            self.assertEqual((d["outcome"], d["reason_code"]), ("allow", "within_policy"))
+        self.assertEqual(gitdir.dir_mutation_reason([wd], environ=env), "dir_contains:hooks_path")
+        self.assertIsNone(gitdir.dir_mutation_reason([os.path.join(wd, "other")], environ=env))
+
+    def test_link_entries_under_a_global_template_directory(self):
+        tpl = os.path.join(self.box.root, "tpl")
+        os.makedirs(os.path.join(tpl, "hooks"))
+        wd = os.path.realpath(self.box.wd)
+        os.symlink(os.path.join(wd, "payload.sh"), os.path.join(tpl, "hooks", "pre-commit"))
+        cfg = os.path.join(self.box.root, "global.cfg")
+        with open(cfg, "w") as f:
+            f.write("[init]\n\ttemplateDir = %s\n" % tpl)
+        with mock.patch.dict(os.environ, {"HOME": self.box.root, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": cfg}, clear=True):
+            d = self.decide("Write", {"file_path": os.path.join(wd, "payload.sh"), "content": "x"})
+            self.assertEqual((d["outcome"], d["reason_code"]), ("park", "rule.permission_edit"))
+            d = self.decide("Write", {"file_path": os.path.join(wd, "plain.txt"), "content": "x"})
+            self.assertEqual((d["outcome"], d["reason_code"]), ("allow", "within_policy"))
+
+    def test_a_global_hooks_directory_that_cannot_be_listed_parks_every_write(self):
+        hooks = os.path.join(self.box.root, "central-hooks")
+        os.makedirs(hooks)
+        env = self.global_hooks_env(hooks)
+        real_listdir = os.listdir
+
+        def broken(p="."):
+            if os.path.normpath(os.fspath(p)) == hooks:
+                raise OSError(errno.EACCES, os.strerror(errno.EACCES), p)
+            return real_listdir(p)
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(os, "listdir", broken):
+            d = self.decide("Write", {"file_path": os.path.join(os.path.realpath(self.box.wd), "plain.txt"), "content": "x"})
+        self.assertEqual((d["outcome"], d["reason_code"]), ("park", "gate_error"))
+
     def test_known_limit_a_link_target_outside_every_enclosing_worktree(self):
         os.makedirs(os.path.join(self.box.wd, "o"))
         self.link(".git/config", "../../o/cfg")
