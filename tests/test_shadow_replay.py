@@ -1,6 +1,6 @@
 """B9 shadow replay (docs/autonomy/SHADOW-MEASURE.md section 6.2, SHADOW-DECISIONS.md S1-S7). Synthetic fixtures ONLY: every transcript here is
 under tests/fixtures/transcripts/shadow-*.synthetic.jsonl or built in a temp dir from templates. No test reads ~/.claude or a real transcript dir."""
-import atexit, hashlib, json, os, re, shutil, subprocess, sys, tempfile, unittest
+import atexit, hashlib, itertools, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, KIT)
 from core import autonomy_gate as gate, autonomy_policy as pol, safety  # noqa: E402
@@ -898,6 +898,32 @@ class UnusableToolName(unittest.TestCase):
             rate = doc["kpi"]["credential_by_type_rate"]
             self.assertEqual((rate["denominator"], rate["not_evaluable"]), (1, 0), name)
             self.assertEqual(doc["kpi"]["credential_by_type_by_extension"]["denominator_total"], 1, name)
+
+
+def first_word_by_slicing(cmd):
+    """The definition `first_word` must keep: drop leading `cd ... &&` groups, then leading assignments."""
+    t = cmd.split()
+    while t and t[0] == "cd" and "&&" in t:
+        t = t[t.index("&&") + 1:]
+    while t and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t[0]):
+        t = t[1:]
+    w = os.path.basename(t[0]) if t else "other"
+    return w if w in sr.EXE_LABELS else "other"
+
+
+class LongCommand(unittest.TestCase):
+    def test_first_word_is_linear_on_a_long_prefix(self):
+        for cmd in ("cd a && " * 100000 + "ls", "A=1 " * 100000 + "ls"):
+            t0 = time.process_time()
+            self.assertEqual(sr.first_word(cmd), "ls")
+            self.assertLess(time.process_time() - t0, 2.0, cmd[:8])
+
+    def test_first_word_answers_as_before(self):
+        parts = ("cd", "&&", "a", "A=1", "ls", "/bin/cat", ";")
+        for n in range(5):
+            for words in itertools.product(parts, repeat=n):
+                cmd = " ".join(words)
+                self.assertEqual(sr.first_word(cmd), first_word_by_slicing(cmd), cmd)
 
 
 if __name__ == "__main__":

@@ -289,13 +289,17 @@ def grants_of(profile, reg):
 
 def first_word(cmd):
     t = cmd.split() if isinstance(cmd, str) else []
-    while t and t[0] == "cd" and "&&" in t:
-        t = t[t.index("&&") + 1:]
-    while t and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t[0]):
-        t = t[1:]
-    if not t:
+    i = 0                               # an index, not slices: linear in the command length
+    while i < len(t) and t[i] == "cd":
+        try:
+            i = t.index("&&", i) + 1
+        except ValueError:
+            break
+    while i < len(t) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t[i]):
+        i += 1
+    if i == len(t):
         return "other"
-    w = posixpath.basename(t[0])
+    w = posixpath.basename(t[i])
     return w if w in EXE_LABELS else "other"
 
 
