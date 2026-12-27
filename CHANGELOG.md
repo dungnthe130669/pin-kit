@@ -2,6 +2,14 @@
 
 > `<private-sha>` / `<private-ci-run>` mark a commit / CI run of the project's private history (not reproducible here).
 
+## 0.25.26
+Fixes to the offline shadow replay (`kit-shadow replay`). **Beta. No gate, matcher, policy or registry change.**
+- **A tool call without a string name no longer ends the run:** such a row next to a read or search call failed an internal total check and no document was written. It is now counted in the profiles and left out of the credential-by-type measurement.
+- **SIGTERM cleans up:** the temp root, which holds recorded arguments in its throwaway logs, is now removed as after an error; the previous handler is put back and receives the signal. SIGKILL, an out-of-memory kill and other signals still leave it (SHADOW-MEASURE.md section 3).
+- **Long commands and paths take linear time:** the command's first-word label and the content guard's `realpath` were quadratic, so one long row could run far past `--max-seconds` (which is checked between calls). Both give the same answers as before.
+- **Documented, not changed:** a recorded command that names a file on the content guard's READ list gets that file opened and hashed (BACKLOG AUT-77).
+- **Tests:** `tests/test_shadow_replay.py` and `tests/test_shadow_fsguard.py`.
+
 ## 0.25.25
 Fix to the git control resolver (`core/gitdir.py`), shared by typed writes and bounded-shell write operands. **Beta. Every change makes a decision stricter; a few writes that were allowed now park `gate_error`.**
 - **A name too long to stat is no longer "not there":** the resolver stats names longer than the path it judges (an ancestor's `HEAD`, `config`, `objects`, `refs`, `commondir`, `.git`). Near the path length limit (4096 bytes) such a name failed with ENAMETOOLONG and counted as absent, so a git directory or an enclosing repository was missed. ENAMETOOLONG now reads as absent only for a name that cannot exist (shorter than the limit, or with a component over 255 bytes); otherwise the write parks `gate_error`.

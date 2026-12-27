@@ -137,6 +137,14 @@ Read-only: transcripts opened read-only; the tool refuses an `--out` path inside
 `tempfile.mkdtemp()` directory, removed at exit (also on error); `HOME`-relative writes impossible because the temp root is the only
 place anything is written besides `--out`.
 
+The throwaway decision and escalation logs under the temp root hold each call's arguments as recorded (command text, working directory,
+paths). SIGTERM runs the same cleanup as an error and the process then ends by SIGTERM (when the replay runs on the main thread and the
+signal is not ignored). SIGKILL, an out-of-memory kill, a power loss and other signals (for example SIGHUP or SIGQUIT) leave the
+`kit-shadow-*` directory (mode 0700) under `TMPDIR` with that text: remove it by hand after such an end.
+
+`--max-seconds` is checked between calls, so one call runs to its end. The replay's own per-call steps grow linearly with the length of
+a command or path; a path the gate finds too long is counted `gate_error`.
+
 ## 4. KPIs: computable from a replay vs. needing a live run
 
 | KPI (KPI.md / DIRECTION.md) | From the replay | What it can and cannot say |
@@ -461,7 +469,10 @@ unchanged. Code: `core/shadow_bash_map.py` (lexer, translators, classes) called 
 - **What still touches real paths:** `stat`, `lstat`, `listxattr`, `access`, `readlink` and an O_DIRECTORY open on the allowlist and its
   parent directories (`/`, the temp dir, the search dirs, `/etc`, HOME and its parents, the kit's parents); `realpath` on an allowed
   prefix. A transcript path that IS one of those parents gets its real metadata (exists, is a directory, owner and mode), so its
-  classification can differ from an absent path's; no listing, no file content and no path below it is reached. `pwd`/`grp` lookups for
+  classification can differ from an absent path's; no listing, no file content and no path below it is reached. The files on the READ
+  list (the system/global git config files, the exec profiles' executables, the kit's `schemas/` and `core/data/`) are allowed by path,
+  whoever names them: a recorded command whose operand is one of them makes production open and hash that file. No field of the output
+  holds file contents or hashes. `pwd`/`grp` lookups for
   the replay's own fixed uid read host account data, never a transcript path.
 - **A leading `//`** (in a bounded-shell argv item or cwd, raw or mapped) is collapsed to `/` before production sees it, so the counts
   equal those of the same call with one `/` (test_05). `normpath` keeps a leading `//`; before AUT-78 production's parent walk in
