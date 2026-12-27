@@ -2,6 +2,14 @@
 
 > `<private-sha>` / `<private-ci-run>` mark a commit / CI run of the project's private history (not reproducible here).
 
+## 0.25.25
+Fix to the git control resolver (`core/gitdir.py`), shared by typed writes and bounded-shell write operands. **Beta. Every change makes a decision stricter; a few writes that were allowed now park `gate_error`.**
+- **A name too long to stat is no longer "not there":** the resolver stats names longer than the path it judges (an ancestor's `HEAD`, `config`, `objects`, `refs`, `commondir`, `.git`). Near the path length limit (4096 bytes) such a name failed with ENAMETOOLONG and counted as absent, so a git directory or an enclosing repository was missed. ENAMETOOLONG now reads as absent only for a name that cannot exist (shorter than the limit, or with a component over 255 bytes); otherwise the write parks `gate_error`.
+- **A link the resolver cannot inspect parks:** protected roots (hooks directory, common directory, `core.worktree` tops, program files, system/global config files, the parent form of a directory operand) were resolved with the default `os.path.realpath`, which takes any `lstat` error for "not a link" and keeps the unresolved name. They are now resolved strictly; an error other than absence or a link loop parks `gate_error`.
+- **Now parks that did not before:** a write whose judged path, or a name the resolver checks under it, reaches 4096 bytes while every component fits; a write while any symlink on a protected root's path (including a program path named by the system or global git config) cannot be inspected, for example under a directory the agent cannot search. ENOENT and ENOTDIR still mean absent; a link loop still reads as absent, as git opens nothing there either.
+- **No registry change:** `policy_revision` is unchanged.
+- **Tests:** `tests/test_gate_redteam.py` `ResolverFilesystemErrors` (in `make adversarial`), written first and failing before the fix.
+
 ## 0.25.24
 Fixes to the autonomy gate's decision layer. **Beta. Every change makes a decision stricter or faster; some calls that were allowed now need an approval.**
 - **Long input no longer stalls the gate:** the `acl` protected-path pattern and the token rule for JSON Web Tokens were quadratic (minutes per call, far longer on an 8 MiB file); both are linear and match the same text. A path argument, `cwd` or Glob pattern over 65536 characters parks `gate_error`. The content scan checks its time budget inside JSON, skips tokenising keys that cannot contain a sensitive term, and counts a key over 4096 characters that names one as a hit.
