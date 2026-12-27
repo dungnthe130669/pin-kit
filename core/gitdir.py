@@ -195,6 +195,31 @@ def _realpath(p):
     return os.path.realpath(p)
 
 
+def _link_targets(d, limit=DIR_WALK_MAX):
+    """Realpath of every symlink entry of directory `d` (not recursive): git reads such an entry through its link, so its target is a
+    control file wherever it lies, present or not. A missing `d` has none; a listing error or more than `limit` entries raises."""
+    try:
+        names = os.listdir(d)
+    except OSError as e:
+        if e.errno in (errno.ENOENT, errno.ENOTDIR):
+            return []
+        raise GitdirError("cannot list a directory the resolver needs (errno %d)" % e.errno) from None
+    if len(names) > limit:
+        raise GitdirError("directory listing over %d entries" % limit)
+    out = []
+    for name in names:
+        st = _lstat(os.path.join(d, name))
+        if st is not None and stat.S_ISLNK(st.st_mode):
+            out.append(_realpath(os.path.join(d, name)))
+    return out
+
+
+def _dotgit_link(a):
+    """-> realpath of the target of `a/.git` when that entry is a symlink (git follows it, to a directory or a pointer file), else None."""
+    st = _lstat(os.path.join(a, ".git"))
+    return _realpath(os.path.join(a, ".git")) if st is not None and stat.S_ISLNK(st.st_mode) else None
+
+
 def _read_small(p, limit):
     """Bytes of a regular file (followed), at most `limit`; anything else raises GitdirError."""
     try:
@@ -876,6 +901,8 @@ def repo_resources(top, gitdir, g=None, lex_top=None):
     r = _scan(seeds, tops, g, res["programs"], lambda: None)
     if r:
         res["fail"] = res["fail"] or r
+    res["linked"] = ([("repo_gitdir", t) for t in _link_targets(gitdir)] + [("repo_commondir", t) for t in _link_targets(common)]
+                     + [("hooks_path", t) for h in res["hooks"] for t in _link_targets(h)])
     return res
 
 
@@ -954,10 +981,13 @@ def _reason(path, check, g, created=None):
         if child is None:
             continue
         gd = _enclosing_gitdir(a)
+        if gd is not None and _within_any(path, gd):
+            return "repo_gitdir"
+        lt = _dotgit_link(a)
+        if lt is not None and _within_any(path, lt):
+            return "dotgit"
         if gd is None:
             continue
-        if _within_any(path, gd):
-            return "repo_gitdir"
         gst = _stat(gd)
         if gst is None or not stat.S_ISDIR(gst.st_mode):
             continue                                   # pointer to nothing: git refuses this repository
@@ -970,6 +1000,9 @@ def _reason(path, check, g, created=None):
             return "hooks_path"
         if any(_within_any(path, p) for p in r["programs"]):
             return "config_program"
+        for kind, t in r["linked"]:
+            if _within_any(path, t):
+                return kind
     if any(_within_any(path, h) for h in g["abs_hooks"]):
         return "hooks_path"                            # R1 F2: the system/global absolute hooks dir, in or outside a repository
     if any(_within_any(path, f) for f in g["config_files"]):
@@ -1011,6 +1044,9 @@ def _roots_for(f, check, g):
         check()
         a = "/" + "/".join(parts[:i])           # trunc-ok: the ancestor at depth i, not a truncation of data
         gd = _enclosing_gitdir(a)
+        lt = _dotgit_link(a)
+        if lt is not None:
+            roots.append(("dotgit", lt))
         if gd is None:
             continue
         roots.append(("dotgit", os.path.join(a, ".git")))
@@ -1022,6 +1058,7 @@ def _roots_for(f, check, g):
         roots.append(("repo_commondir", r["commondir"]))
         roots.extend(("hooks_path", x) for x in r["hooks"] + r["hooks_cfg"])
         roots.extend(("config_program", x) for x in r["programs"])
+        roots.extend(r["linked"])
     return roots
 
 

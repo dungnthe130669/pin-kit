@@ -435,6 +435,94 @@ class ResolverFilesystemErrors(Base):
             self.assertEqual(self.write(os.path.join(r, rel))["outcome"], "allow", rel)
 
 
+class ResolverLinkTargets(Base):
+    """A file git reads through a symlink (an entry of the git directory or the common directory, an entry of a hooks directory, the
+    `.git` entry itself) is judged by its target too, present or not: a write there parks like a write to the file git names."""
+    def setUp(self):
+        super().setUp()
+        self.r = os.path.join(os.path.realpath(self.box.wd), "r")
+        for d in ("objects", "refs"):
+            os.makedirs(os.path.join(self.r, ".git", d))
+        self.put(".git/HEAD", "ref: refs/heads/main\n")
+        self.put(".git/config", "[core]\n")
+
+    def put(self, rel, text):
+        p = os.path.join(self.r, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+
+    def link(self, rel, target):
+        p = os.path.join(self.r, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        if os.path.lexists(p):
+            os.remove(p)
+        os.symlink(target, p)
+
+    def outcome(self, rel):
+        d = self.decide("Write", {"file_path": os.path.join(self.r, rel), "content": "x"})
+        return d["outcome"], d["reason_code"]
+
+    def assertParks(self, rel):
+        self.assertEqual(self.outcome(rel), ("park", "rule.permission_edit"), rel)
+
+    def test_the_target_of_a_config_link_is_judged_like_the_config(self):
+        self.assertParks(".git/config")
+        self.link(".git/config", "../cfg")
+        self.assertParks("cfg")
+        self.put("cfg", "[core]\n")
+        self.assertParks("cfg")
+        self.link(".git/config", "../l1")
+        self.link("l1", "l2")
+        self.assertParks("l2")
+        self.assertEqual(self.outcome("plain.txt"), ("allow", "within_policy"))
+
+    def test_other_entries_of_the_git_directory(self):
+        for entry, target in (("config.worktree", "cw"), ("info", "inf/attributes"), ("hooks", "hk/pre-commit"),
+                              ("packed-refs", "pr")):
+            self.link(".git/" + entry, "../" + target.split("/")[0])
+            self.assertParks(target)
+
+    def test_the_common_directory_of_a_linked_worktree(self):
+        w = os.path.join(self.r, "w")
+        self.put(".git/worktrees/w/HEAD", "ref: refs/heads/w\n")
+        self.put(".git/worktrees/w/commondir", "../..\n")
+        self.put("w/.git", "gitdir: %s/.git/worktrees/w\n" % self.r)
+        self.link(".git/config", os.path.join(w, "cfg"))
+        self.assertParks("w/cfg")
+
+    def test_hook_entries_that_are_links(self):
+        self.link(".git/hooks/pre-commit", "../../pc")
+        self.assertParks("pc")
+        self.put(".git/config", "[core]\n\thooksPath = hp\n")
+        self.link("hp/pre-push", "../pp")
+        self.assertParks("pp")
+
+    def test_the_target_of_a_dotgit_link(self):
+        import shutil
+        shutil.move(os.path.join(self.r, ".git"), os.path.join(self.r, "gd"))
+        self.link(".git", "gd")
+        self.assertParks("gd/x")
+        self.link(".git", "ptr")
+        self.assertParks("ptr")
+        self.put("ptr", "gitdir: gd\n")
+        self.assertParks("ptr")
+        self.assertEqual(self.outcome("plain.txt"), ("allow", "within_policy"))
+
+    def test_a_directory_mutation_containing_a_link_target(self):
+        from core import gitdir
+        self.link(".git/config", "../sub/cfg")
+        env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": self.r}
+        self.assertEqual(gitdir.dir_mutation_reason([os.path.join(self.r, "sub")], environ=env), "dir_contains:repo_gitdir")
+        self.assertIsNone(gitdir.dir_mutation_reason([os.path.join(self.r, "other")], environ=env))
+
+    def test_known_limit_a_link_target_outside_every_enclosing_worktree(self):
+        os.makedirs(os.path.join(self.box.wd, "o"))
+        self.link(".git/config", "../../o/cfg")
+        d = self.decide("Write", {"file_path": os.path.join(os.path.realpath(self.box.wd), "o", "cfg"), "content": "x"})
+        self.assertEqual((d["outcome"], d["reason_code"]), ("allow", "within_policy"))
+
+
 class LinkRenames(ShellBase):
     def setUp(self):
         super().setUp()
