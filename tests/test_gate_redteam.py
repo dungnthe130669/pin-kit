@@ -293,6 +293,79 @@ class FilesystemErrors(ShellBase):
                 self.assertParks(rel, tool, args, err)
 
 
+def _deep_dir(base, total):
+    """Create directories under `base` (by relative mkdir) until the absolute path is `total` bytes long; -> that path."""
+    fd, cur = os.open(base, os.O_RDONLY | os.O_DIRECTORY), base
+    try:
+        while len(cur) < total:
+            name = "d" * max(1, min(200, total - len(cur) - 1))
+            os.mkdir(name, dir_fd=fd)
+            nfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd, cur = nfd, cur + "/" + name
+        for name, text in _deep_dir.entries:
+            if text is None:
+                os.mkdir(name, dir_fd=fd)
+            else:
+                f = os.open(name, os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fd)
+                os.write(f, text.encode())
+                os.close(f)
+    finally:
+        os.close(fd)
+    return cur
+
+
+class ResolverFilesystemErrors(Base):
+    """The git control resolver: only absence (ENOENT, ENOTDIR) means "no file". A name it cannot stat because it is too long, or a
+    link it cannot resolve on a protected root's path, parks the write."""
+    PATH_MAX = os.pathconf("/", "PC_PATH_MAX")
+
+    def write(self, path):
+        return self.decide("Write", {"file_path": path, "content": "x"})
+
+    def repo(self, top, config):
+        gd = os.path.join(self.box.root, "gd-" + os.path.basename(top)[:8] + str(len(top)))
+        for d in ("objects", "refs"):
+            os.makedirs(os.path.join(gd, d))
+        for name, text in (("HEAD", "ref: refs/heads/main\n"), ("config", config)):
+            with open(os.path.join(gd, name), "w") as f:
+                f.write(text)
+        return gd
+
+    def deep(self, entries, slack=5):
+        os.makedirs(os.path.join(self.box.wd, "deep"), exist_ok=True)
+        _deep_dir.entries = entries
+        base = os.path.join(os.path.realpath(self.box.wd), "deep", str(len(os.listdir(os.path.join(self.box.wd, "deep")))))
+        os.mkdir(base)
+        return _deep_dir(base, self.PATH_MAX - slack)
+
+    def test_a_marker_name_past_the_path_limit_parks(self):
+        d = self.deep([("HEAD", "ref: refs/heads/main\n"), ("config", "[core]\n"), ("objects", None), ("refs", None)])
+        self.assertLess(len(d + "/x"), self.PATH_MAX)
+        self.assertEqual(self.write(d + "/x")["reason_code"], "gate_error")
+
+    def test_a_dotgit_name_past_the_path_limit_parks(self):
+        gd = self.repo(self.box.root + "/r", "[core]\n\thooksPath = hk\n")
+        top = self.deep([(".git", "gitdir: %s\n" % gd)])
+        self.assertEqual(self.write(top + "/hk")["reason_code"], "gate_error")
+
+    def test_a_long_path_without_git_layout_parks_only_past_the_limit(self):
+        d = self.deep([], slack=40)
+        self.assertEqual(self.write(d + "/x")["outcome"], "allow")
+        d = self.deep([])
+        self.assertEqual(self.write(d + "/x")["reason_code"], "gate_error")
+
+    def test_absent_names_still_allow(self):
+        r = os.path.join(os.path.realpath(self.box.wd), "r")
+        os.makedirs(r)
+        os.symlink("nowhere", os.path.join(r, "hl"))                 # a dangling hooks link: git finds no hooks, nothing to park
+        gd = self.repo(r, "[core]\n\thooksPath = hl/sub\n")
+        with open(os.path.join(r, ".git"), "w") as f:
+            f.write("gitdir: %s\n" % gd)
+        for rel in ("new.txt", "a/b/new.txt"):
+            self.assertEqual(self.write(os.path.join(r, rel))["outcome"], "allow", rel)
+
+
 class LinkRenames(ShellBase):
     def setUp(self):
         super().setUp()

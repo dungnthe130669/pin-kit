@@ -33,6 +33,8 @@ import stat
 import unicodedata
 
 MAX_DEPTH = 256                     # path components
+PATH_LIMIT = 4096                   # bytes with the NUL (Linux PATH_MAX): a longer absolute name fails ENAMETOOLONG
+NAME_LIMIT = 255                    # bytes per component (Linux NAME_MAX)
 MAX_POINTER_BYTES = 4096            # `.git` pointer file, `commondir`
 MAX_CONFIG_BYTES = 1 << 20          # one config file
 POINTER_NAMES = frozenset({"commondir", "gitdir"})
@@ -134,11 +136,21 @@ def _within_any(p, root):
     return _within(p, root) or _within(_fold(p), _fold(root))
 
 
+def _absent(p, e):
+    """An lstat/stat error on `p` that means "no such file": ENOENT, ENOTDIR, or ENAMETOOLONG for a name that cannot exist (shorter than
+    the path limit, so a component was too long, or holding a component longer than any directory entry). A name past the path limit
+    whose components all fit can still exist (reached by a relative path): that error is not absence."""
+    if e.errno in (errno.ENOENT, errno.ENOTDIR):
+        return True
+    b = os.fsencode(p)
+    return e.errno == errno.ENAMETOOLONG and (len(b) < PATH_LIMIT or any(len(c) > NAME_LIMIT for c in b.split(b"/")))
+
+
 def _lstat(p):
     try:
         return os.lstat(p)
     except OSError as e:
-        if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+        if _absent(p, e):
             return None
         raise GitdirError("cannot stat a path the resolver needs (errno %d)" % e.errno) from None
 
@@ -147,7 +159,7 @@ def _stat(p):
     try:
         return os.stat(p)
     except OSError as e:
-        if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG, errno.ELOOP):
+        if _absent(p, e) or e.errno == errno.ELOOP:    # a link loop: git cannot open it either
             return None
         raise GitdirError("cannot stat a path the resolver needs (errno %d)" % e.errno) from None
 
