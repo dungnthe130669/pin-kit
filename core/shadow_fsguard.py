@@ -101,6 +101,8 @@ class Guard:
                 p = posixpath.dirname(p)
                 anc.add(p)
         self.ancestors = frozenset(anc)
+        # components of the deepest allowlist entry: below it only a subtree (RW, READ prefix) allows, and that test covers the whole path
+        self.depth = max(p.count("/") for p in self.fs | self.rw | self.read_exact | self.read_prefix | self.ancestors)
         self.active = False
         self.refused = self.blocked = self.unknown = 0     # answered "absent" / refused by the hook / attribute off the lists
         self._fds = {}                                    # fd opened by the stand-in -> its normalised path (for dir_fd)
@@ -138,11 +140,15 @@ class Guard:
         n = norm(p if p != "" else ".")
         if n is None:
             raise ValueError("shadow replay: realpath of a non-path")
-        head, rest = n, []
-        while self.kind(head) is None and posixpath.dirname(head) != head:     # stops at the dirname fixed point
-            head, tail = posixpath.split(head)
-            rest.insert(0, tail)
-        return posixpath.join(os.path.realpath(head), *rest) if rest else os.path.realpath(head)
+        if self.kind(n) is not None:
+            return os.path.realpath(n)
+        parts = n[1:].split("/")                                             # trunc-ok: drops the leading slash
+        for k in range(min(self.depth, len(parts) - 1), -1, -1):             # a bounded number of prefixes, longest first
+            head = "/" + "/".join(parts[:k])                                 # trunc-ok: a path prefix, not a shortened value
+            if self.kind(head) is not None:
+                break
+        rest = "/".join(parts[k:])                                           # trunc-ok: the remainder of the same path
+        return posixpath.join(os.path.realpath(head), rest) if rest else os.path.realpath(head)
 
     def p_realpath(self, p, *, strict=False):
         if strict:

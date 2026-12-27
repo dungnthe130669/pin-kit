@@ -436,6 +436,44 @@ class FailClosed(unittest.TestCase):
         self.assertEqual(set(seen), {False})
 
 
+class DeepPath(unittest.TestCase):
+    """`Guard.realpath` costs a bounded number of classifications however deep the path is, and answers as the parent-by-parent walk."""
+
+    def _guard(self):
+        from core import shadow_fsguard as fg
+        tmp = tempfile.mkdtemp(prefix="kit-shadow-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        return fg.Guard(tmp, os.path.join(tmp, "fs"), REG), tmp
+
+    def test_15_classifications_do_not_grow_with_depth(self):
+        g, tmp = self._guard()
+        calls = []
+        real = g.kind
+        g.kind = lambda n: (calls.append(1), real(n))[1]
+        for base in ("", S["p"], os.path.join(tmp, "fs"), os.path.join(tmp, "log"), os.path.join(KIT, "schemas")):
+            del calls[:]
+            p = base + "/a" * 20000
+            self.assertTrue(g.realpath(p).endswith("/a" * 20000), base)
+            self.assertLess(len(calls), 100, base)
+
+    def test_16_same_answer_as_the_parent_by_parent_walk(self):
+        g, tmp = self._guard()
+
+        def walk(p):
+            head, rest = os.path.normpath(p), []
+            while g.kind(head) is None and os.path.dirname(head) != head:
+                head, tail = os.path.split(head)
+                rest.insert(0, tail)
+            return os.path.join(os.path.realpath(head), *rest) if rest else os.path.realpath(head)
+        bases = {"/", S["p"], S["alias"] + "/f", S["alias"] + "/d", S["home"]}
+        for area in (g.fs, g.rw, g.read_exact, g.read_prefix, g.ancestors):
+            bases |= set(area)
+        for base in sorted(bases):
+            for tail in ("", "/x", "/x/y/z", "x", "/fs", "/fs/q/r", "/.." , "/../x", "/a" * 60):
+                p = base + tail
+                self.assertEqual(g.realpath(p), walk(p), p)
+
+
 class Counts(unittest.TestCase):
     def test_13_synthetic_fixture_counts_unchanged(self):
         """The three shadow fixtures with --bash-coverage give the document recorded on the tree before the guard (ce7e593)."""
