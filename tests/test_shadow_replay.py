@@ -1,6 +1,7 @@
 """B9 shadow replay (docs/autonomy/SHADOW-MEASURE.md section 6.2, SHADOW-DECISIONS.md S1-S7). Synthetic fixtures ONLY: every transcript here is
 under tests/fixtures/transcripts/shadow-*.synthetic.jsonl or built in a temp dir from templates. No test reads ~/.claude or a real transcript dir."""
-import atexit, hashlib, itertools, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
+import atexit, glob, hashlib, itertools, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+from unittest import mock
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, KIT)
 from core import autonomy_gate as gate, autonomy_policy as pol, safety  # noqa: E402
@@ -924,6 +925,75 @@ class LongCommand(unittest.TestCase):
             for words in itertools.product(parts, repeat=n):
                 cmd = " ".join(words)
                 self.assertEqual(sr.first_word(cmd), first_word_by_slicing(cmd), cmd)
+
+
+class Termination(unittest.TestCase):
+    """SIGTERM ends a replay through the same cleanup as an exception; the previous handler is put back."""
+
+    def test_sigterm_removes_the_temp_root_and_ends_the_process_by_that_signal(self):
+        d = rows_corpus([use(i, "Bash", {"command": "echo synthetic-%d" % i}) for i in range(3000)])
+        tmp, out = fresh("tmproot"), os.path.join(fresh("out"), "doc.json")
+        p = subprocess.Popen([sys.executable, BIN, "replay", "--transcripts", d, "--out", out], env=dict(os.environ, TMPDIR=tmp),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            end = time.monotonic() + 60
+            while not glob.glob(os.path.join(tmp, "kit-shadow-*", "log-*", "*.jsonl")):
+                self.assertIsNone(p.poll(), "the replay ended before it could be signalled")
+                self.assertLess(time.monotonic(), end)
+                time.sleep(0.02)
+            p.send_signal(signal.SIGTERM)
+            self.assertEqual(p.wait(60), -signal.SIGTERM)
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        self.assertEqual(os.listdir(tmp), [])
+        self.assertFalse(os.path.exists(out))
+
+    def _replay_signalled(self, observe):
+        tmp = fresh("tmproot")
+        with mock.patch.object(tempfile, "tempdir", tmp):
+            sr.replay([rows_corpus([use(0, "Read", {"file_path": "/srv/w/proj/a.md"})])], observe=observe)
+        return tmp
+
+    def test_the_previous_handler_is_restored_and_receives_the_signal(self):
+        got, seen = [], []
+        prev = lambda n, f: got.append(n)          # noqa: E731
+        old = signal.signal(signal.SIGTERM, prev)
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        tmp = fresh("tmproot")
+
+        def observe(*a):
+            seen.append(a[0])
+            signal.raise_signal(signal.SIGTERM)
+        with mock.patch.object(tempfile, "tempdir", tmp), self.assertRaises(SystemExit) as e:
+            sr.replay([rows_corpus([use(0, "Read", {"file_path": "/srv/w/proj/a.md"})])], observe=observe)
+        self.assertEqual(e.exception.code, 128 + signal.SIGTERM)
+        self.assertEqual((len(seen), got), (1, [signal.SIGTERM]))
+        self.assertIs(signal.getsignal(signal.SIGTERM), prev)
+        self.assertEqual(os.listdir(tmp), [])
+
+    def test_no_handler_is_installed_off_the_main_thread_or_over_an_ignored_signal(self):
+        old = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        during, errors = [], []
+
+        def run_one():
+            try:
+                self._replay_signalled(lambda *a: during.append(signal.getsignal(signal.SIGTERM)))
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+        for handler, threaded in ((signal.SIG_DFL, True), (signal.SIG_IGN, False)):
+            signal.signal(signal.SIGTERM, handler)
+            del during[:]
+            if threaded:
+                t = threading.Thread(target=run_one)
+                t.start()
+                t.join()
+            else:
+                run_one()
+            self.assertEqual(errors, [])
+            self.assertEqual(set(during), {handler})
 
 
 if __name__ == "__main__":
