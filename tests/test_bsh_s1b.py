@@ -225,7 +225,7 @@ class MovedTree(_B):
         self.assertEqual(caps, frozenset())
         with self.assertRaises(ValueError):
             pol._bsh_moved_tree_protected(os.path.join(self.wd, "big"), [os.path.join(self.wd, "big2")], pol._roots(self.b.ctx()),
-                                          REG["confinement"], pol._Budget(), limit=20)
+                                          REG["confinement"], pol._Budget(), [], limit=20)
 
 
 # ================================================================ the other typed-write checks, same helpers

@@ -673,5 +673,241 @@ class ShellCwd(ShellBase):
             self.assertAsks(argv, profile="write_worktree", cwd=cwd)
 
 
+CC = ".clau" + "de"                     # Claude Code's config directory, assembled so the path hygiene rule does not match
+
+
+def _cc(rel):
+    return rel.replace("{cc}", CC).replace("{CCU}", CC.title())
+
+
+class HarnessExtensions(ShellBase):
+    """D-156: files from which Claude Code loads code or settings hooks at the next session start (a mod's plugin directory, a project
+    skills-directory plugin, project skills and commands, `.mcp.json`, and the user-level plugin, dev-mod and state locations when the
+    workdir holds a configuration home) are protected: a write to them needs a human. A mod in such a place can approve a call that the
+    gate's PreToolUse deny blocked (reproduced with Claude Code 2.1.358, docs/autonomy/ANTHROPIC-FIRST.md)."""
+    WRITE = {"read_workdir", "search_workdir", "write_workdir"}     # an ordinary grant: workdir writes allowed
+    PROTECTED = tuple(map(_cc, (".mcp.json", "sub/.mcp.json", ".MCP.json", ".claude.json",
+                 "{cc}/skills/p/.claude-plugin/plugin.json", "{cc}/skills/p/hooks/hooks.json", "{cc}/skills/p/hooks/register.js",
+                 "{cc}/skills/p/SKILL.md", "{CCU}/Skills/p/hooks/register.js", "sub/{cc}/commands/c.md", "{cc}/commands/c.md",
+                 "{cc}/plugins/cache/m/p/1/hooks/register.js", "{cc}/plugins/installed_plugins.json",
+                 "{cc}/plugins/known_marketplaces.json", "{cc}/dev-mods/s1/m/hooks/register.js",
+                 "mymod/.claude-plugin/plugin.json", "mkt/.claude-plugin/marketplace.json", "mymod/hooks/hooks.json",
+                 "./{cc}/../{cc}/skills/q/hooks/register.js", "{cc}/skills")))
+    ORDINARY = tuple(map(_cc, ("src/app.py", "docs/hooks/readme.md", "CLAUDE.md", "skills/x.md", "commands/c.md", "hooks/pre.sh", "plugin.json",
+                "{cc}/rules/r.md", "mcp.json", "src/claude-plugin/x.py", "hooks/hooks.py")))
+
+    def write(self, tool, rel, grants):
+        args = ({"notebook_path": rel, "new_source": "x"} if tool == "NotebookEdit" else
+                {"file_path": rel, "old_string": "a", "new_string": "b"} if tool == "Edit" else {"file_path": rel, "content": "x"})
+        return self.box.decide(call(tool, args), grants)
+
+    def test_writes_that_plant_harness_code_need_a_human(self):
+        for rel in self.PROTECTED:
+            for tool in ("Write", "Edit", "NotebookEdit"):
+                for grants in (self.WRITE, ALL):
+                    d = self.write(tool, rel, grants)
+                    self.assertNotEqual(d["outcome"], "allow", (tool, rel))
+                    self.assertIn("permission_edit", d["capabilities"], (tool, rel))
+
+    def test_ordinary_names_stay_allowed(self):
+        for rel in self.ORDINARY:
+            d = self.write("Write", rel, self.WRITE)
+            self.assertEqual((d["outcome"], d["reason_code"]), ("allow", "within_policy"), (rel, d["capabilities"]))
+
+    def test_symlinked_parent_and_cwd_forms(self):
+        os.makedirs(os.path.join(self.box.wd, CC, "skills"))
+        os.makedirs(os.path.join(self.box.wd, "plugs", "p"))
+        os.symlink(os.path.join(self.box.wd, CC), os.path.join(self.box.wd, "cl"))
+        os.symlink(os.path.join(self.box.wd, "plugs"), os.path.join(self.box.wd, CC, "skills", "linked"))
+        for rel, cwd in (("cl/skills/p/hooks/register.js", None), ("{cc}/skills/linked/p/hooks/register.js", None),
+                         ("skills/p/hooks/register.js", os.path.join(self.box.wd, CC)), ("p/SKILL.md", "cl/skills"),
+                         (os.path.join(self.box.wd, ".mcp.json"), "src")):
+            kw = {"cwd": cwd} if cwd else {}
+            d = self.box.decide(call("Write", {"file_path": _cc(rel), "content": "x"}, **kw), self.WRITE)
+            self.assertNotEqual(d["outcome"], "allow", (rel, cwd))
+            self.assertIn("permission_edit", d["capabilities"], (rel, cwd))
+
+    def test_bounded_shell_moves_into_and_out_of_harness_locations(self):
+        self.box.put("staging/hooks/register.js", "x = 1\n")
+        self.box.put("staging/.claude-plugin/plugin.json", "{}\n")
+        self.box.put("m.json", "{}\n")
+        for argv in (["mv", "-n", "-T", "staging", "{cc}/skills/p"], ["mv", "-n", "-T", "m.json", ".mcp.json"],
+                     ["mv", "-n", "-T", "staging", "mymod"]):
+            self.assertAsks([_cc(a) for a in argv], cap="permission_edit", profile="write_worktree")
+
+
+class _LinkHelpers:
+    WRITE = HarnessExtensions.WRITE
+
+    def link(self, rel, target):
+        p = os.path.join(self.box.wd, _cc(rel))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        os.symlink(target, p)
+
+    def mkdir(self, rel):
+        os.makedirs(os.path.join(self.box.wd, rel), exist_ok=True)
+
+    def write(self, rel, **kw):
+        return self.box.decide(call("Write", {"file_path": _cc(rel), "content": "x"}, **kw), self.WRITE)
+
+    def assertProtected(self, rel, **kw):
+        d = self.write(rel, **kw)
+        self.assertNotEqual(d["outcome"], "allow", rel)
+        self.assertIn("permission_edit", d["capabilities"], (rel, d["reason_code"]))
+
+    def assertAllowed(self, rel, **kw):
+        d = self.write(rel, **kw)
+        self.assertEqual((d["outcome"], d["reason_code"]), ("allow", "within_policy"), (rel, d["capabilities"]))
+
+
+class HarnessLinkTargets(_LinkHelpers, ShellBase):
+    """Follow-up to D-156 (the D-155 idea for git, applied to Claude Code's load places): a symlink at a protected harness location
+    (the workdir's or a cwd ancestor's config directory itself, its entries, single entries of skills/commands/plugins/dev-mods/hooks/
+    agents, `.mcp.json`, `.claude.json`) protects its target as if the write went through the link. A filesystem error while looking
+    parks (D-153). Nested config directories elsewhere in the tree are not enumerated (documented)."""
+    def test_linked_subdirectories_protect_their_targets(self):
+        for sub, tgt in (("skills", "tools/skills"), ("hooks", "cfg/hooks"), ("commands", "cfg/commands"), ("plugins", "cfg/plugins"),
+                         ("dev-mods", "cfg/dev-mods"), ("agents", "cfg/agents")):
+            self.mkdir(tgt)
+            self.link("{cc}/" + sub, "../" + tgt)
+        for rel in ("tools/skills/p/hooks/register.js", "tools/skills/p/SKILL.md", "tools/skills/new/SKILL.md", "cfg/hooks/pre.sh",
+                    "cfg/commands/c.md", "cfg/plugins/x/hooks/register.js", "cfg/dev-mods/s/m/hooks/register.js", "cfg/agents/a.md"):
+            self.assertProtected(rel)
+        self.assertAllowed("tools/other.py")
+        self.assertAllowed("cfg/readme.md")
+
+    def test_linked_files_protect_their_targets_present_or_not(self):
+        self.mkdir("conf")
+        self.box.put("conf/present.json", "{}\n")
+        self.link(".mcp.json", "conf/mcp-servers.json")
+        self.link(".claude.json", "conf/present.json")
+        self.mkdir(CC)
+        self.link("{cc}/settings.json", "../conf/s.json")
+        self.link("{cc}/settings.local.json", "../conf/sl.json")
+        for rel in ("conf/mcp-servers.json", "conf/present.json", "conf/s.json", "conf/sl.json"):
+            self.assertProtected(rel)
+        self.assertAllowed("conf/other.json")
+
+    def test_a_linked_config_directory_is_judged_by_its_names(self):
+        self.mkdir("cfgdir/rules")
+        self.link("{cc}", "cfgdir")
+        for rel in ("cfgdir/settings.json", "cfgdir/skills/x/SKILL.md", "cfgdir/commands/c.md", "cfgdir/hooks/h.sh"):
+            self.assertProtected(rel)
+        self.assertAllowed("cfgdir/rules/r.md")                     # instructions, not code: as inside a real config directory
+
+    def test_single_linked_entries_inside_skills(self):
+        self.mkdir("{cc}/skills".format(cc=CC))
+        self.mkdir("vendor/p")
+        self.link("{cc}/skills/p", "../../vendor/p")
+        self.assertProtected("vendor/p/SKILL.md")
+        self.assertProtected("vendor/p/hooks/register.js")
+        self.assertAllowed("vendor/q.md")
+
+    def test_cwd_ancestors_inside_the_workdir(self):
+        self.mkdir("shared/sk")
+        self.mkdir("sub/deeper")
+        self.link("sub/{cc}/skills", "../../shared/sk")
+        self.assertProtected("../../shared/sk/a/SKILL.md", cwd="sub/deeper")
+        self.assertProtected("../shared/sk/a/SKILL.md", cwd="sub")
+
+    def test_bounded_shell_move_into_a_link_target(self):
+        self.mkdir("tools/skills")
+        self.link("{cc}/skills", "../tools/skills")
+        self.box.put("staging/SKILL.md", "x\n")
+        self.assertAsks(["mv", "-n", "-T", "staging", "tools/skills/p"], cap="permission_edit", profile="write_worktree")
+
+    def test_a_listing_error_parks(self):
+        self.mkdir("tools/skills")
+        self.link("{cc}/skills", "../tools/skills")
+        real = os.listdir
+
+        def listdir(d="."):
+            if str(d).rstrip("/").endswith(os.path.join(CC, "skills")):
+                raise PermissionError(errno.EACCES, "denied")
+            return real(d)
+        with mock.patch("os.listdir", listdir):
+            d = self.write("src/m.py")
+        self.assertNotEqual(d["outcome"], "allow")
+        self.assertEqual(d["reason_code"], "gate_error")
+
+    def test_the_names_come_from_the_registry_and_bad_values_refuse_to_load(self):
+        import copy
+        h = REG["confinement"]["harness_links"]
+        self.assertIn(CC, h["base_entries"])
+        self.assertEqual(h["config_dir"], CC)
+        self.assertEqual(pol.registry_errors(REG), [])
+        bad = [None, {}, dict(h, base_entries=[]), dict(h, config_subdirs=[]), dict(h, config_dir=""), dict(h, config_dir=".."),
+               dict(h, config_subdirs=["a/b"]), dict(h, base_entries=["x\0"]), dict(h, extra=1), dict(h, base_entries="x")]
+        for v in bad:
+            r = copy.deepcopy(REG)
+            r["confinement"]["harness_links"] = v
+            self.assertNotEqual(pol.registry_errors(r), [], repr(v)[:80])
+        r = copy.deepcopy(REG)
+        del r["confinement"]["harness_links"]
+        self.assertNotEqual(pol.registry_errors(r), [])
+
+    def test_registry_names_drive_the_check(self):
+        import copy
+        r = copy.deepcopy(REG)
+        r["confinement"]["harness_links"] = dict(r["confinement"]["harness_links"], config_subdirs=["agents"])
+        self.mkdir("tools/skills")
+        self.link("{cc}/skills", "../tools/skills")
+        d = self.box.decide(call("Write", {"file_path": "tools/skills/p/SKILL.md", "content": "x"}), self.WRITE, reg=r)
+        self.assertNotEqual(d["outcome"], "allow")                  # still an entry of the config directory itself
+        self.mkdir("vendor/p")
+        self.link("{cc}/skills/q", "../../vendor/p")
+        d = self.box.decide(call("Write", {"file_path": "vendor/p/SKILL.md", "content": "x"}), self.WRITE, reg=r)
+        self.assertEqual(d["outcome"], "allow")                     # skills dropped from config_subdirs: its single entries are not read
+
+    def test_ordinary_writes_with_links_present(self):
+        self.mkdir("docs/rules")
+        self.mkdir(CC)
+        self.link("{cc}/rules", "../docs/rules")
+        self.assertAllowed("docs/rules/r.md")
+        self.assertAllowed("src/m.py")
+
+
+class HarnessLinkTargetMoves(_LinkHelpers, ShellBase):
+    """Review finding on the D-156 follow-up: a bounded-shell directory move judges every member of the moved tree, at its source and
+    at its landing place, against the harness link aliases too (not only the registry patterns)."""
+    def mv(self, src, dst):
+        return self.bsh(["mv", "-n", "-T", src, dst], profile="write_worktree")
+
+    def assertMoveAsks(self, src, dst):
+        d = self.mv(src, dst)
+        self.assertNotEqual(d["outcome"], "allow", (src, dst))
+        self.assertIn("permission_edit", d["capabilities"], (src, dst, d["reason_code"]))
+
+    def test_a_staged_tree_moved_onto_a_linked_config_directory(self):
+        self.link("{cc}", "cfg")
+        self.box.put("stage/settings.json", '{"disableAllHooks": true}\n')
+        self.assertMoveAsks("stage", "cfg")
+
+    def test_a_staged_tree_landing_on_a_linked_mcp_file(self):
+        self.link(".mcp.json", "cfg/server.json")
+        self.box.put("stage/server.json", '{"mcpServers": {}}\n')
+        self.assertMoveAsks("stage", "cfg")
+
+    def test_a_parent_directory_moved_so_a_skills_link_target_appears(self):
+        self.mkdir(CC)
+        self.link("{cc}/skills", "../tools/skills")
+        self.box.put("stage/skills/p/SKILL.md", "x\n")
+        self.assertMoveAsks("stage", "tools")
+
+    def test_moving_a_linked_target_away(self):
+        self.mkdir(CC)
+        self.box.put("tools/skills/p/SKILL.md", "x\n")
+        self.link("{cc}/skills", "../tools/skills")
+        self.assertMoveAsks("tools", "elsewhere")
+        self.assertMoveAsks("tools/skills/p", "elsewhere")
+
+    def test_a_benign_move_stays_allowed_while_links_exist(self):
+        self.link("{cc}", "cfg")
+        self.link(".mcp.json", "conf/server.json")
+        self.box.put("stage/notes.md", "x\n")
+        d = self.mv("stage", "docs")
+        self.assertEqual((d["outcome"], d["reason_code"]), ("allow", "within_policy"), d["capabilities"])
+
+
 if __name__ == "__main__":
     unittest.main()

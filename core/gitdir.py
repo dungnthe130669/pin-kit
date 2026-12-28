@@ -202,6 +202,12 @@ def _realpath(p):
 def _link_targets(d, limit=DIR_WALK_MAX):
     """Realpath of every symlink entry of directory `d` (not recursive): git reads such an entry through its link, so its target is a
     control file wherever it lies, present or not. A missing `d` has none; a listing error or more than `limit` entries raises."""
+    return [t for _, t in link_entries(d, limit)]
+
+
+def link_entries(d, limit=DIR_WALK_MAX):
+    """[(entry path, realpath)] for every symlink entry of directory `d` (not recursive; `d` itself is followed). A missing `d`, or one
+    that is not a directory, has none; a listing error, an lstat/readlink error, or more than `limit` entries raises GitdirError."""
     try:
         names = os.listdir(d)
     except OSError as e:
@@ -214,7 +220,7 @@ def _link_targets(d, limit=DIR_WALK_MAX):
     for name in names:
         st = _lstat(os.path.join(d, name))
         if st is not None and stat.S_ISLNK(st.st_mode):
-            out.append(_realpath(os.path.join(d, name)))
+            out.append((os.path.join(d, name), _realpath(os.path.join(d, name))))
     return out
 
 

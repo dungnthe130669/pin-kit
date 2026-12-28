@@ -134,8 +134,12 @@
       {"id": "checkpoint", "root": "checkpoint", "match": ""},
       {"id": "evidence_store", "root": "evidence", "match": ""},
       {"id": "agent_config", "root": "agent_config", "match": ""},
+      {"id": "harness_extensions", "root": "workdir", "match": "(?i)(^|/)(\\.mcp\\.json$|\\.claude\\.json$|\\.claude-plugin(/|$)|hooks/hooks\\.json$|\\.claude[/](skills|commands|plugins|dev-mods)(/|$))"},
       {"id": "workdir_policy", "root": "workdir", "match": "(?i)(^|/)(policy(/|$)|codeowners$|\\.github/workflows(/|$)|\\.git(/|$))|(^|/)(?![^/]*/)([^/]*?[_.-])??acls?([_.-][^/]*)?$|(^|/)\\.[a-z0-9_-]+/(settings([._-][a-z0-9_-]+)?\\.json$|hooks(/|$)|agents(/|$))"}
     ],
+    "harness_links": {"_comment": "D-156 follow-up: where the gate looks for symlinks whose targets it protects by the name they are read under (see harness_extensions). Under every workdir root and every cwd ancestor inside it: each name in base_entries; every entry of config_dir; every entry of each config_subdirs directory under config_dir. Each value is one path component; no list may be empty.",
+                      "base_entries": [".claude", ".mcp.json", ".claude.json"], "config_dir": ".claude",
+                      "config_subdirs": ["skills", "commands", "plugins", "dev-mods", "hooks", "agents"]},
     "credentials": {
       "path_patterns": ["(?i)(^|/)\\.env($|\\.)", "(?i)(^|/)\\.(npmrc|netrc|pypirc|pgpass|git-credentials|dockercfg|htpasswd|my\\.cnf)$", "(?i)(^|/)\\.(ssh|aws|gnupg|kube|azure|docker)(/|$)", "(?i)\\.(pem|key|p12|pfx|jks|keystore|kdbx|ovpn)$", "(?i)(^|/)id_(rsa|dsa|ecdsa|ed25519)", "(?i)credential|secret", "(?i)pass(word|wd)", "^/etc/(shadow|gshadow|sudoers)", "^/proc(/|$)"],
       "content_patterns": ["(?i)_auth(token)?\\s*=", "(?i)\\b(password|passwd|pwd)\\s*[=:]\\s*\\S{6,}", "(?i)aws_secret_access_key", "(?i)\\b[a-z][a-z0-9+.-]{0,31}://[^/\\s:@]{1,256}:[^/\\s@]{1,256}@", "(?:^|[\\s'\"])(?:-u|--user)[ \\t=]+['\"]?[^\\s:'\"@/]{1,128}:[^\\s'\"]{0,256}[^\\s'\"0-9]"],

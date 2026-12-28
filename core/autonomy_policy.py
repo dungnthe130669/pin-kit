@@ -323,9 +323,27 @@ def _bsh_write_errors(w):
     return []
 
 
+def _component(x):
+    """One path component: a non-empty string without `/` or NUL that is not `.` or `..`."""
+    return isinstance(x, str) and x not in ("", ".", "..") and "/" not in x and "\0" not in x and len(x) <= 255
+
+
+def _harness_links_errors(h):
+    """D-156 follow-up: the names the link-target check looks at. Every list must be non-empty: an empty or missing key would mean
+    "check nothing", so it is a registry error (the registry does not load)."""
+    if not (isinstance(h, dict) and set(h) - {"_comment"} == {"base_entries", "config_dir", "config_subdirs"}
+            and isinstance(h.get("_comment", ""), str)):
+        return ["confinement: harness_links needs base_entries, config_dir and config_subdirs"]
+    if not (isinstance(h["base_entries"], list) and h["base_entries"] and all(_component(x) for x in h["base_entries"])
+            and isinstance(h["config_subdirs"], list) and h["config_subdirs"] and all(_component(x) for x in h["config_subdirs"])
+            and _component(h["config_dir"])):
+        return ["confinement: harness_links entries must be non-empty lists of single path components"]
+    return []
+
+
 def _confinement_errors(c, known):
     errs = []
-    keys = {"roots", "outside_capability", "protected_capability", "credentials_capability", "protected", "credentials"}
+    keys = {"roots", "outside_capability", "protected_capability", "credentials_capability", "protected", "harness_links", "credentials"}
     if not (isinstance(c, dict) and set(c) == keys):
         return ["confinement: block missing or with unexpected keys"]
     roots, out = c["roots"], c["outside_capability"]
@@ -344,6 +362,7 @@ def _confinement_errors(c, known):
             re.compile(e["match"])
         except re.error:
             errs.append("confinement: protected pattern does not compile")
+    errs.extend(_harness_links_errors(c["harness_links"]))
     cr = c["credentials"]
     if not (isinstance(cr, dict) and set(cr) == {"path_patterns", "content_patterns", "content_scan_max_bytes", "search_max_files",
                                                  "safe_types", "sensitive_keys", "name_rule_extensions", "kv_code_extensions",
@@ -1154,6 +1173,54 @@ def _protected(paths, roots, c):
     return False
 
 
+def _harness_links(roots, cwd, check, h):
+    """D-156 follow-up (the D-155 idea for git link targets): [(link path, realpath target)] for every symlink at a place the agent
+    harness loads code or settings hooks from, named by the registry's `confinement.harness_links` (`h`), under each base: every
+    workdir root and every ancestor of the call's cwd inside one. Per base: each name in `base_entries`, every entry of `config_dir`
+    (followed if it is itself a link), and every entry of each `config_subdirs` directory under it. Nested config directories elsewhere in the tree are not enumerated. Any lstat, readlink or listing
+    error raises GitdirError (the gate parks; D-153: an error is never "no link")."""
+    bases, d = list(roots["workdir"]), cwd
+    while any(_within(d, r) for r in roots["workdir"]):
+        bases.append(d)
+        if os.path.dirname(d) == d:
+            break
+        d = os.path.dirname(d)
+    out = []
+    for b in dict.fromkeys(bases):
+        check()
+        for n in h["base_entries"]:
+            st = gitdir._lstat(os.path.join(b, n))
+            if st is not None and stat.S_ISLNK(st.st_mode):
+                out.append((os.path.join(b, n), gitdir._realpath(os.path.join(b, n))))
+        cc = os.path.join(b, h["config_dir"])
+        for sub in [""] + list(h["config_subdirs"]):
+            check()
+            out.extend(gitdir.link_entries(os.path.join(cc, sub) if sub else cc))
+    return out
+
+
+def _link_alias_protected(paths, roots, c, links):
+    """True when a path lies in (or is) the target of a harness link and the same path reached THROUGH the link is a protected resource:
+    the target is judged by the names the harness reads it under (a linked config directory's `rules/` stays as allowed as a real one's).
+    Exact and folded comparison, as _protected."""
+    for lnk, tgt in links:
+        for p in paths:
+            for f in (lambda x: x, _fold):
+                fp, ft = f(p), f(tgt)
+                if _within(fp, ft):
+                    rel = os.path.relpath(fp, ft)
+                    if _protected([lnk if rel == "." else os.path.join(lnk, rel)], roots, c):
+                        return True
+    return False
+
+
+def _protected_any(paths, roots, c, links):
+    """Every write check of a path against the protected resources: the registry patterns (`_protected`) and, through the harness links
+    (`_harness_links`), the names a link target is read under (`_link_alias_protected`). Write call sites use this, never `_protected`
+    alone."""
+    return _protected(paths, roots, c) or _link_alias_protected(paths, roots, c, links)
+
+
 def _cred_path(paths, cr, allowed):
     """Credential path patterns on the path RELATIVE to the allowed root containing it (a root's own name, e.g. a workdir called
     `secret-app`, is not evidence about the file), on the absolute path otherwise."""
@@ -1335,6 +1402,7 @@ def confine(call, reg, ctx, local=None, out=None):
     if not given and op in ("read", "write"):
         raise ValueError("a path argument is required")
     cred = c["credentials_capability"]
+    links = None
     try:
         for p in given or ["."]:
             budget.check()
@@ -1345,7 +1413,9 @@ def confine(call, reg, ctx, local=None, out=None):
             typ = op == "read" and cred_type(both, cr, allowed)
             snap = (_snapshot(real, cr if op == "read" and not typ else None, budget, code_kv(both, cr))
                     if op in ("read", "write") else None)
-            if op == "write" and (_protected(both, roots, c) or (snap.regular and snap.nlink > 1)
+            if op == "write" and links is None:
+                links = _harness_links(roots, cwd, budget.check, c["harness_links"])
+            if op == "write" and (_protected_any(both, roots, c, links) or (snap.regular and snap.nlink > 1)   # D-156: + harness link targets
                                   or gitdir.control_reason(both, budget.check, allowed, allowlist=git_allowlist(reg))):   # GITDIR-DECISIONS.md (+ S1c2 G4, S1c3)
                 caps.add(c["protected_capability"])
             if op in ("read", "write", "search") and _cred_path(both, cr, allowed):
@@ -1960,7 +2030,8 @@ def _bsh_write_caps(args, reg, roots, local_rules):
     cwd_lex = os.path.normpath(os.path.join(wd, args.get("cwd", ".")))
     cwd_real = _realpath(cwd_lex)
     gal = git_allowlist(reg)                                                # S1c3: exact-value allowlist (registry data)
-    if _protected((cwd_lex, cwd_real), roots, c) or gitdir.control_reason((cwd_lex, cwd_real), budget.check, allowed, allowlist=gal):
+    links = _harness_links(roots, cwd_real, budget.check, c["harness_links"])   # D-156 follow-up: harness link targets
+    if _protected_any((cwd_lex, cwd_real), roots, c, links) or gitdir.control_reason((cwd_lex, cwd_real), budget.check, allowed, allowlist=gal):
         caps.add(c["protected_capability"])
     created = _bsh_created(m, cwd_lex, cwd_real)                            # R1 F1: what the WHOLE call creates
     for p in list(m["operands"]) + list(m["paths"]):
@@ -1973,14 +2044,17 @@ def _bsh_write_caps(args, reg, roots, local_rules):
         forms = tuple(dict.fromkeys((lex, lex2, real)))
         if not all(any(_within(x, r) for r in allowed) for x in forms):
             caps.add(c["outside_capability"]["write"])
-        if (_protected(forms, roots, c) or gitdir.control_reason(forms, budget.check, allowed, allowlist=gal, created=created)
+        if (_protected_any(forms, roots, c, links)
+                or gitdir.control_reason(forms, budget.check, allowed, allowlist=gal, created=created)
                 or gitdir.dir_mutation_reason(list(dict.fromkeys((lex, lex2))), budget.check, allowed, allowlist=gal, created=created)):
             caps.add(c["protected_capability"])
         if _cred_path(forms, cr, allowed):
             caps.add(c["credentials_capability"])
     if m["rule"]["operands"] == "two_paths" and c["protected_capability"] not in caps:
         src, dst = m["operands"]
-        if _bsh_moved_tree_protected(os.path.join(cwd_lex, src), [os.path.join(cwd_lex, dst), os.path.join(cwd_real, dst)], roots, c, budget):
+        dst_lex = os.path.join(cwd_lex, dst)
+        landing = os.path.join(_realpath(os.path.dirname(os.path.normpath(dst_lex))), os.path.basename(os.path.normpath(dst_lex)))
+        if _bsh_moved_tree_protected(os.path.join(cwd_lex, src), [dst_lex, os.path.join(cwd_real, dst), landing], roots, c, budget, links):
             caps.add(c["protected_capability"])
     if m["rule"]["operands"] == "two_paths" and c["credentials_capability"] not in caps and c["protected_capability"] not in caps:
         src, dst = (os.path.join(cwd_lex, x) for x in m["operands"])
@@ -2013,11 +2087,12 @@ def _bsh_created(m, cwd_lex, cwd_real):
     return out
 
 
-def _bsh_moved_tree_protected(src, dsts, roots, c, budget, limit=None):
+def _bsh_moved_tree_protected(src, dsts, roots, c, budget, links, limit=None):
     """S1b: a rename moves a whole tree. True when any entry of the SOURCE tree (the source itself included; symlinks not followed) is
     a protected resource where it is now OR where it would land under a destination (`mv -n -T .github gh` moves `.github/workflows`;
     `mv -n -T staging .github` creates it). The registry's `protected` patterns are regular expressions, so the check is made on every
-    concrete path rather than on a pattern intersection. Bounded by gitdir.DIR_WALK_MAX entries: over it raises (park)."""
+    concrete path rather than on a pattern intersection, and through the harness links (`_protected_any`), at the source and at every
+    landing form. Bounded by gitdir.DIR_WALK_MAX entries: over it raises (park)."""
     limit = gitdir.DIR_WALK_MAX if limit is None else limit
     src = os.path.normpath(src)
     dsts = [os.path.normpath(d) for d in dsts]
@@ -2026,7 +2101,7 @@ def _bsh_moved_tree_protected(src, dsts, roots, c, budget, limit=None):
         rel = stack.pop()
         budget.check()
         here = os.path.join(src, rel) if rel else src
-        if _protected([here] + [os.path.join(d, rel) if rel else d for d in dsts], roots, c):
+        if _protected_any([here] + [os.path.join(d, rel) if rel else d for d in dsts], roots, c, links):
             return True
         st = _stat(here, False)
         if st is None or not stat.S_ISDIR(st.st_mode):
