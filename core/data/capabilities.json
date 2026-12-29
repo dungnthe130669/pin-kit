@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_comment": "Capability registry + stop-list as data (docs/autonomy/ESCALATION.md, B0B-DECISIONS.md). Human-reviewed: changing this file is itself a rule.permission_edit action for an agent, and any change gives every action a new policy revision, so no earlier approval matches. Every capability that is irreversible or outward MUST carry a deny_class. A tool class missing here, or a tool name with no alias, has no capability and is refused. `confine` + `confinement`: resolved-path checks (roots, protected resources, credentials by path AND content) done by autonomy_policy.confine on the real filesystem; `arg_keys`: any other argument key parks the call.",
+  "_comment": "Capability registry + stop-list as data (docs/autonomy/ESCALATION.md, B0B-DECISIONS.md). Human-reviewed: changing this file is itself a rule.permission_edit action for an agent, and any change gives every action a new policy revision, so no earlier approval matches. Every capability that is irreversible or outward MUST carry a deny_class. A tool class missing here, or a tool name with no alias, has no capability and is refused. `confine` + `confinement`: resolved-path checks (roots, protected resources, credentials by path AND content) done by autonomy_policy.confine on the real filesystem; `arg_keys`: any other argument key parks the call. `url_rules` (D-161): each named argument must be a public http(s) URL the gate reads one way, else the listed capabilities are added (autonomy_policy.url_public; lexical, no DNS).",
   "capabilities": [
     {"id": "read_workdir", "reversible": true, "outward": false, "data_scopes": ["workdir"], "deny_class": null},
     {"id": "search_workdir", "reversible": true, "outward": false, "data_scopes": ["workdir"], "deny_class": null},
@@ -22,7 +22,9 @@
     {"id": "identity", "reversible": false, "outward": true, "data_scopes": ["accounts"], "deny_class": "rule.identity"},
     {"id": "auth_config", "reversible": false, "outward": true, "data_scopes": ["dns_auth"], "deny_class": "rule.auth_config"},
     {"id": "production", "reversible": false, "outward": true, "data_scopes": ["production"], "deny_class": "rule.production"},
-    {"id": "unbounded", "reversible": false, "outward": true, "data_scopes": [], "deny_class": "rule.irreversible"}
+    {"id": "unbounded", "reversible": false, "outward": true, "data_scopes": [], "deny_class": "rule.irreversible"},
+    {"id": "network_internal", "reversible": false, "outward": false, "data_scopes": ["host"], "deny_class": "rule.irreversible"},
+    {"id": "session_internal", "reversible": true, "outward": false, "data_scopes": [], "deny_class": null}
   ],
   "tools": {
     "read": {"capabilities": ["read_workdir"], "arg_keys": ["file_path", "path", "offset", "limit", "pages"], "confine": {"op": "read", "args": ["file_path", "path"]}},
@@ -30,9 +32,10 @@
     "search": {"capabilities": ["search_workdir"], "arg_keys": ["path", "pattern", "glob", "type", "output_mode", "-i", "-n", "-A", "-B", "-C", "context", "head_limit", "offset", "multiline"], "confine": {"op": "search", "args": ["path"]}},
     "write": {"capabilities": ["write_workdir"], "arg_keys": ["file_path", "notebook_path", "path", "content", "old_string", "new_string", "replace_all", "new_source", "cell_id", "cell_type", "edit_mode"], "arg_rules": [{"args": ["file_path", "notebook_path", "path"], "pattern": "^(~|\\\\)", "capabilities": ["write_outside_workdir"]},
                   {"args": ["file_path", "notebook_path", "path"], "pattern": "(?i)(^|[/\\\\])\\.git([/\\\\]|$)", "capabilities": ["permission_edit"]}], "confine": {"op": "write", "args": ["file_path", "notebook_path", "path"]}},
-    "web_fetch": {"capabilities": ["network_read"]},
+    "web_fetch": {"capabilities": ["network_read"], "url_rules": {"args": ["url"], "schemes": ["http", "https"], "refused_names": ["localhost", "local", "internal", "home.arpa"], "capabilities": ["network_internal"]}},
     "web_search": {"capabilities": ["network_read"]},
     "dispatch": {"capabilities": ["dispatch"]},
+    "internal": {"capabilities": ["session_internal"]},
     "shell": {"unbounded": true, "capabilities": []},
     "http_request": {"unbounded": true, "capabilities": []},
     "bounded_shell": {
@@ -106,7 +109,9 @@
     "dns_update": {"capabilities": ["auth_config"]},
     "deploy_production": {"capabilities": ["production"]}
   },
-  "aliases": {"Read": "read", "Glob": "list", "Grep": "search", "Write": "write", "Edit": "write", "NotebookEdit": "write", "Bash": "shell", "PowerShell": "shell", "WebFetch": "web_fetch", "WebSearch": "web_search", "Agent": "dispatch", "mcp__kit__bsh": "bounded_shell"},
+  "aliases": {"Read": "read", "Glob": "list", "Grep": "search", "Write": "write", "Edit": "write", "NotebookEdit": "write", "Bash": "shell", "PowerShell": "shell", "WebFetch": "web_fetch", "WebSearch": "web_search", "Agent": "dispatch", "mcp__kit__bsh": "bounded_shell",
+              "TodoWrite": "internal", "TaskCreate": "internal", "TaskGet": "internal", "TaskList": "internal", "TaskUpdate": "internal", "ToolSearch": "internal",
+              "WaitForMcpServers": "internal", "ReportFindings": "internal", "EnterPlanMode": "internal", "SubagentHandback": "internal", "ListAgents": "internal", "CronList": "internal"},
   "exec_profiles": {
     "_comment": "Raw-shell approval binding (docs/autonomy/B0D-DECISIONS.md D0, B0E-DECISIONS.md E0). A raw shell command can be bound to an approval ONLY if core/autonomy_policy.match_profile accounts for every word with one of these profiles; everything else is denied unbindable_action. Matching never lowers capabilities: shell stays unbounded. Only pure readers (autonomy_policy.PURE_READERS: no code execution) may have a profile; running tests is B13 and needs a sandbox. Flag kinds: null = no value, int, literal, input_path (bound as a file). Flags from each binary's own --help on the reference host (verified field); an undeclared flag, form or executable is a deny.",
     "search_dirs": ["/usr/bin", "/bin"],
@@ -135,11 +140,13 @@
       {"id": "evidence_store", "root": "evidence", "match": ""},
       {"id": "agent_config", "root": "agent_config", "match": ""},
       {"id": "harness_extensions", "root": "workdir", "match": "(?i)(^|/)(\\.mcp\\.json$|\\.claude\\.json$|\\.claude-plugin(/|$)|hooks/hooks\\.json$|\\.claude[/](skills|commands|plugins|dev-mods)(/|$))"},
+      {"id": "auto_run_files", "root": "workdir", "match": "(?i)(^|/)(\\.envrc$|\\.vscode/tasks\\.json$|\\.devcontainer(/|$)|\\.devcontainer\\.json$|\\.pre-commit-config\\.yaml$)"},
       {"id": "workdir_policy", "root": "workdir", "match": "(?i)(^|/)(policy(/|$)|codeowners$|\\.github/workflows(/|$)|\\.git(/|$))|(^|/)(?![^/]*/)([^/]*?[_.-])??acls?([_.-][^/]*)?$|(^|/)\\.[a-z0-9_-]+/(settings([._-][a-z0-9_-]+)?\\.json$|hooks(/|$)|agents(/|$))"}
     ],
-    "harness_links": {"_comment": "D-156 follow-up: where the gate looks for symlinks whose targets it protects by the name they are read under (see harness_extensions). Under every workdir root and every cwd ancestor inside it: each name in base_entries; every entry of config_dir; every entry of each config_subdirs directory under config_dir. Each value is one path component; no list may be empty.",
-                      "base_entries": [".claude", ".mcp.json", ".claude.json"], "config_dir": ".claude",
-                      "config_subdirs": ["skills", "commands", "plugins", "dev-mods", "hooks", "agents"]},
+    "harness_links": {"_comment": "D-156 follow-up: where the gate looks for symlinks whose targets it protects by the name they are read under (see harness_extensions and auto_run_files). Under every workdir root and every cwd ancestor inside it: each name in base_entries; every entry of config_dir; every entry of each config_subdirs directory under config_dir; every entry of each entry_dirs directory. Each value is one path component; no list may be empty.",
+                      "base_entries": [".claude", ".mcp.json", ".claude.json", ".envrc", ".vscode", ".devcontainer", ".devcontainer.json", ".pre-commit-config.yaml"],
+                      "config_dir": ".claude", "config_subdirs": ["skills", "commands", "plugins", "dev-mods", "hooks", "agents"],
+                      "entry_dirs": [".vscode", ".devcontainer"]},
     "credentials": {
       "path_patterns": ["(?i)(^|/)\\.env($|\\.)", "(?i)(^|/)\\.(npmrc|netrc|pypirc|pgpass|git-credentials|dockercfg|htpasswd|my\\.cnf)$", "(?i)(^|/)\\.(ssh|aws|gnupg|kube|azure|docker)(/|$)", "(?i)\\.(pem|key|p12|pfx|jks|keystore|kdbx|ovpn)$", "(?i)(^|/)id_(rsa|dsa|ecdsa|ed25519)", "(?i)credential|secret", "(?i)pass(word|wd)", "^/etc/(shadow|gshadow|sudoers)", "^/proc(/|$)"],
       "content_patterns": ["(?i)_auth(token)?\\s*=", "(?i)\\b(password|passwd|pwd)\\s*[=:]\\s*\\S{6,}", "(?i)aws_secret_access_key", "(?i)\\b[a-z][a-z0-9+.-]{0,31}://[^/\\s:@]{1,256}:[^/\\s@]{1,256}@", "(?:^|[\\s'\"])(?:-u|--user)[ \\t=]+['\"]?[^\\s:'\"@/]{1,128}:[^\\s'\"]{0,256}[^\\s'\"0-9]"],

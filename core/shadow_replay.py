@@ -28,7 +28,7 @@ from core import autonomy_gate, autonomy_policy as pol, decision_log, evidence_s
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHEMA = "kit-shadow-replay/1"
 PROFILES = ("read", "code", "po", "all")
-_BASE = {"read": ("read_workdir", "search_workdir")}
+_BASE = {"read": ("read_workdir", "search_workdir", "session_internal")}     # D-161: harness-internal session tools for every profile
 _BASE["code"] = _BASE["read"] + ("write_workdir",)
 _BASE["po"] = _BASE["code"] + ("network_read", "dispatch")
 BUILTIN = ("Read", "Write", "Edit", "Bash", "NotebookEdit", "Agent", "Glob", "Grep", "TodoWrite", "Skill", "ToolSearch", "WebFetch", "WebSearch")

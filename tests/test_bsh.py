@@ -425,7 +425,8 @@ class DescriptorTests(unittest.TestCase):
                     continue
                 cp, desc, fp = pol.analyze(c, REG, ctx)
                 new3 = set(CAP.values())
-                self.assertEqual(sorted(set(cp) - new3), old["caps"])      # `unbounded` holds EVERY capability, so Bash/PowerShell gain the 3 new ids
+                later = {"network_internal", "session_internal"} if "unbounded" in old["caps"] else set()   # D-161: added after the baseline
+                self.assertEqual(sorted(set(cp) - new3 - later), old["caps"])      # `unbounded` holds EVERY capability, so Bash/PowerShell gain the 3 new ids
                 self.assertEqual(set(cp) & new3, new3 if old["caps"] and "unbounded" in old["caps"] else set())
                 self.assertEqual(sorted(desc), old["desc_keys"])
                 self.assertEqual(desc["v"], old["v"])

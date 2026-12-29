@@ -8,8 +8,9 @@ KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # policy_revision of the registry: the namespace move (0.25.12) changed not one byte of its content (0a2a52aa... before and after). B13 S1
 # (0.25.15) edited the registry on purpose (bounded shell), so the pin moved; S1c3 (0.25.19) added `git_config_allowlist` on purpose
 # (policy_revision changes once: 5aecbef7... -> d9a4b762...); 0.25.24 made the `acl` protected pattern linear (same matches, new
-# revision); 0.25.28 added the `harness_extensions` protected entry and the `harness_links` names (D-156, new revision); the wheel must carry exactly this file.
-REVISION = "92b8959c39f4f425d8b8bf59fdb7db03f94cd184cdb8caa2c77d9ab2f1145917"
+# revision); 0.25.28 added the `harness_extensions` protected entry and the `harness_links` names (D-156, new revision); 0.25.30 added
+# `network_internal`/`url_rules`, `auto_run_files`/`entry_dirs` and the `internal` class (D-161, new revision); the wheel must carry exactly this file.
+REVISION = "72a4a05ac79998ae4da9b60b3fb32be0b0e1e4fad961b3f3038d2bbde8ae3fea"
 
 PROBE = r'''
 import json, os, sys

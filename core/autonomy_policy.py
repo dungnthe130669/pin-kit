@@ -23,9 +23,11 @@ TYPE first, content scanning is a best-effort second layer (F2); the whole canon
 import codecs
 import errno
 import hashlib
+import ipaddress
 import json
 import os
 import re
+import socket
 import stat
 import sys
 import time
@@ -37,7 +39,9 @@ KIT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REGISTRY_PATH = os.path.join(KIT_ROOT, "core", "data", "capabilities.json")
 OPS = ("read", "list", "search", "write")
 ROOT_NAMES = ("kit", "workdir", "log", "checkpoint", "agent_config", "evidence")   # evidence: the store root (H1-DECISIONS.md D4)
-_TOOL_KEYS = {"capabilities", "arg_rules", "unbounded", "arg_keys", "confine", "operand_rules", "argv_rules"}
+_TOOL_KEYS = {"capabilities", "arg_rules", "unbounded", "arg_keys", "confine", "operand_rules", "argv_rules", "url_rules"}
+URL_SCHEMES = ("http", "https")      # D-161: the only schemes a `url_rules` entry may let through; anything else is refused
+URL_MAX = 8192
 ACTION_TEXT_MAX = 4 * safety.MAX_REDACT_INPUT * 16   # the redactor's own ceiling: longer strings cannot be redacted safely
 SHELL_WORDS_MAX = 64
 _BINDABLE_SHELL = re.compile(r"[A-Za-z0-9_./:+=\- ]+\Z")   # no quotes, operators, expansions, globs or control chars (B0C E2)
@@ -162,6 +166,8 @@ def registry_errors(reg):
             errs.append("tools: unknown capability or non-boolean unbounded")
         if name == "bounded_shell" or "argv_rules" in t or "operand_rules" in t:
             errs += _bsh_errors(name, t, reg, known)
+        if "url_rules" in t:
+            errs += _url_rules_errors(t["url_rules"], known)
         for r in t.get("arg_rules", []) if isinstance(t.get("arg_rules", []), list) else [None]:
             if not (isinstance(r, dict) and set(r) == {"args", "pattern", "capabilities"} and isinstance(r["args"], list) and r["args"]
                     and all(isinstance(a, str) for a in r["args"]) and isinstance(r["capabilities"], list) and set(r["capabilities"]) <= known
@@ -323,6 +329,19 @@ def _bsh_write_errors(w):
     return []
 
 
+def _url_rules_errors(u, known):
+    """D-161: {args, schemes, refused_names, capabilities}. `schemes` may only name http/https; `capabilities` (added when a URL argument is
+    missing, not a public http(s) address, or not readable unambiguously) must be non-empty and known; each refused name is a lower-case
+    dotted DNS name (matched as the name itself and as any name ending in `.` + it)."""
+    if not (isinstance(u, dict) and set(u) == {"args", "schemes", "refused_names", "capabilities"}):
+        return ["tools: url_rules needs exactly args, schemes, refused_names and capabilities"]
+    ok = (isinstance(u["args"], list) and u["args"] and all(isinstance(a, str) and a for a in u["args"])
+          and isinstance(u["schemes"], list) and u["schemes"] and all(x in URL_SCHEMES for x in u["schemes"])
+          and isinstance(u["refused_names"], list) and all(isinstance(n, str) and _URL_NAME.match(n) for n in u["refused_names"])
+          and isinstance(u["capabilities"], list) and u["capabilities"] and set(u["capabilities"]) <= known)
+    return [] if ok else ["tools: bad url_rules entry"]
+
+
 def _component(x):
     """One path component: a non-empty string without `/` or NUL that is not `.` or `..`."""
     return isinstance(x, str) and x not in ("", ".", "..") and "/" not in x and "\0" not in x and len(x) <= 255
@@ -331,11 +350,10 @@ def _component(x):
 def _harness_links_errors(h):
     """D-156 follow-up: the names the link-target check looks at. Every list must be non-empty: an empty or missing key would mean
     "check nothing", so it is a registry error (the registry does not load)."""
-    if not (isinstance(h, dict) and set(h) - {"_comment"} == {"base_entries", "config_dir", "config_subdirs"}
+    if not (isinstance(h, dict) and set(h) - {"_comment"} == {"base_entries", "config_dir", "config_subdirs", "entry_dirs"}
             and isinstance(h.get("_comment", ""), str)):
-        return ["confinement: harness_links needs base_entries, config_dir and config_subdirs"]
-    if not (isinstance(h["base_entries"], list) and h["base_entries"] and all(_component(x) for x in h["base_entries"])
-            and isinstance(h["config_subdirs"], list) and h["config_subdirs"] and all(_component(x) for x in h["config_subdirs"])
+        return ["confinement: harness_links needs base_entries, config_dir, config_subdirs and entry_dirs"]
+    if not (all(isinstance(h[k], list) and h[k] and all(_component(x) for x in h[k]) for k in ("base_entries", "config_subdirs", "entry_dirs"))
             and _component(h["config_dir"])):
         return ["confinement: harness_links entries must be non-empty lists of single path components"]
     return []
@@ -460,6 +478,13 @@ def classify(call, reg):
     if "argv_rules" in t:                    # B13 S1: the bounded shell's capabilities come ONLY from a rule match (never from the class)
         return _bsh_resolve(args, reg)[0]
     caps = set(t["capabilities"])
+    u = t.get("url_rules")
+    if u is not None:
+        for a in u["args"]:
+            if a in args and not isinstance(args[a], str):
+                raise ValueError("a policy-checked argument must be a string")
+            if not url_public(args.get(a), u["schemes"], u["refused_names"]):
+                caps |= set(u["capabilities"])
     for r in t.get("arg_rules", ()):
         for a in r["args"]:
             if a in args:
@@ -468,6 +493,75 @@ def classify(call, reg):
                 if re.search(r["pattern"], args[a]):
                     caps |= set(r["capabilities"])
     return frozenset(caps)
+
+
+_URL_NAME = re.compile(r"(?=.{1,253}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\Z")
+_URL_SHAPE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31})://([^/?#]*)([/?#].*)?\Z", re.S)
+_URL_AUTH = re.compile(r"(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9.-]{1,254})(?::([0-9]{1,5}))?\Z")
+_URL_NUMERIC = re.compile(r"(0x[0-9a-f]*|[0-9]+)\Z")
+_URL_DOTTED = re.compile(r"(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}\Z")
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _ip_global(a):
+    """True only for a globally routable unicast address; an IPv6 address carrying an IPv4 one (mapped, compatible, NAT64, 6to4, Teredo)
+    is judged by that IPv4 address too."""
+    if not a.is_global or a.is_multicast or a.is_private or a.is_loopback or a.is_link_local or a.is_unspecified or a.is_reserved:
+        return False
+    if a.version == 6:
+        inner = [a.ipv4_mapped, a.sixtofour, a.teredo[1] if a.teredo else None]
+        if a in _NAT64 or a.packed[:12] == bytes(12):     # NAT64 well-known prefix, IPv4-compatible  # trunc-ok: the 96-bit prefix of a 16-byte address
+            inner.append(ipaddress.IPv4Address(a.packed[12:]))
+        return all(_ip_global(x) for x in inner if x is not None)
+    return True
+
+
+def url_public(url, schemes=URL_SCHEMES, refused_names=()):
+    """D-161 (RG-4): True only when `url` is a string the gate reads ONE way, as an http(s) URL whose host is a public DNS name or a
+    globally routable IP literal. Pure and lexical: no DNS lookup (a public name may still resolve to an internal address), redirects
+    are not seen. False (refused) for: another or no scheme; userinfo; a backslash, space, control or non-ASCII character anywhere; a
+    percent-encoded or bracketed-but-invalid host; an empty or out-of-range port; a host urllib.parse reads differently; an IPv4 literal
+    that is not canonical dotted decimal (the decimal, octal, hex and short forms inet_aton accepts are refused whatever they name); a
+    non-global address (loopback, private, link-local, unspecified, multicast, shared/CGNAT, reserved, documentation, IPv4 embedded in
+    IPv6); a single-label name; a name in `refused_names` or under one."""
+    from urllib.parse import urlsplit
+    if not (isinstance(url, str) and 0 < len(url) <= URL_MAX) or any(not ("!" <= ch <= "~") for ch in url) or "\\" in url:
+        return False
+    m = _URL_SHAPE.match(url)
+    if not m or m.group(1).lower() not in schemes:
+        return False
+    a = _URL_AUTH.match(m.group(2))
+    if not a:
+        return False                                        # userinfo (`@`), `%`, `_` or any other character in the authority
+    host, port = a.group(1).lower(), a.group(2)
+    port = None if port is None else safety.parse_int(port, "port")
+    if port is not None and not 0 < port <= 65535:
+        return False
+    try:
+        sp = urlsplit(url)
+        if (sp.scheme.lower() != m.group(1).lower() or sp.netloc != m.group(2) or (sp.hostname or "") != host.strip("[]")
+                or sp.port != port or sp.username is not None or sp.password is not None):
+            return False
+    except ValueError:
+        return False
+    if host.startswith("["):
+        try:
+            return _ip_global(ipaddress.IPv6Address(host[1:-1]))
+        except ValueError:
+            return False
+    name = host[:-1] if host.endswith(".") else host
+    if not _URL_NAME.match(name):
+        return False
+    try:
+        socket.inet_aton(name)
+        numeric = True
+    except OSError:
+        numeric = False
+    if numeric or _URL_NUMERIC.match(name.rsplit(".", 1)[-1]):
+        return bool(_URL_DOTTED.match(name)) and _ip_global(ipaddress.IPv4Address(name))
+    if "." not in name or any(name == n or name.endswith("." + n) for n in refused_names):
+        return False
+    return True
 
 
 def caps_of_tools(names, reg):
@@ -482,6 +576,7 @@ def caps_of_tools(names, reg):
             out |= {c["id"] for c in reg["capabilities"]}
         else:
             out |= set(t["capabilities"]) | {c for r in t.get("arg_rules", ()) for c in r["capabilities"]}
+            out |= set((t.get("url_rules") or {}).get("capabilities", ()))
             out |= ({c for r in t["argv_rules"] for c in r["capabilities"]} | {c for o in t["operand_rules"] for c in o["capabilities"]}
                     if "argv_rules" in t else set())     # B13 S1: a role holding the bounded shell could exercise any rule and any operand rule
             if t.get("confine"):
@@ -1193,9 +1288,9 @@ def _harness_links(roots, cwd, check, h):
             if st is not None and stat.S_ISLNK(st.st_mode):
                 out.append((os.path.join(b, n), gitdir._realpath(os.path.join(b, n))))
         cc = os.path.join(b, h["config_dir"])
-        for sub in [""] + list(h["config_subdirs"]):
+        for d in [cc] + [os.path.join(cc, sub) for sub in h["config_subdirs"]] + [os.path.join(b, e) for e in h["entry_dirs"]]:
             check()
-            out.extend(gitdir.link_entries(os.path.join(cc, sub) if sub else cc))
+            out.extend(gitdir.link_entries(d))
     return out
 
 

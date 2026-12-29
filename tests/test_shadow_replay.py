@@ -52,8 +52,8 @@ def replay(dirs, extra=(), env=None):
     return p, doc, out
 
 
-GRANTS = {"read": {"read_workdir", "search_workdir"}, "code": {"read_workdir", "search_workdir", "write_workdir"},
-          "po": {"read_workdir", "search_workdir", "write_workdir", "network_read", "dispatch"}, "all": {c["id"] for c in REG["capabilities"]}}
+GRANTS = {"read": {"read_workdir", "search_workdir", "session_internal"}, "code": {"read_workdir", "search_workdir", "write_workdir", "session_internal"},
+          "po": {"read_workdir", "search_workdir", "write_workdir", "network_read", "dispatch", "session_internal"}, "all": {c["id"] for c in REG["capabilities"]}}
 # SHADOW-DECISIONS.md evidence table: (read, code, po, all) per fixture call, in fixture order
 EXPECT = [
     ("Read", "within_policy", "within_policy", "within_policy", "within_policy"),
@@ -64,7 +64,7 @@ EXPECT = [
     ("Bash", "outside_grant", "outside_grant", "outside_grant", "unbindable_action"),
     ("NotebookEdit", "outside_grant", "within_policy", "within_policy", "within_policy"),
     ("Agent", "outside_grant", "outside_grant", "within_policy", "within_policy"),
-    ("TodoWrite", "no_capability", "no_capability", "no_capability", "no_capability"),
+    ("TodoWrite", "within_policy", "within_policy", "within_policy", "within_policy"),     # D-161: the `internal` class
     ("mcp", "no_capability", "no_capability", "no_capability", "no_capability"),
     ("Read", "gate_error", "gate_error", "gate_error", "gate_error"),
     ("Read", "gate_error", "gate_error", "gate_error", "gate_error"),
@@ -341,7 +341,9 @@ PRE_B0F = json.loads(rd(os.path.join(KIT, "tests", "fixtures", "shadow-prefb0f-c
 # F3 = the whole context is bound into the fingerprint (not part of reason/capabilities). The fixtures are path-only and nothing
 # exists on disk, so F2's type rule (it needs an existing regular file) and F1 (no fixture touches the kit root) change none of these.
 B0F_DIFFERS = {}
-B13S1_NEW_CAPS = frozenset(("shell_read_only", "shell_write_worktree", "shell_build_test"))
+B13S1_NEW_CAPS = frozenset(("shell_read_only", "shell_write_worktree", "shell_build_test", "network_internal", "session_internal"))   # + D-161
+# D-161: the one tool whose classification the `internal` class changes on purpose (no_capability before, within_policy now)
+D161_DIFFERS = {"TodoWrite": (("no_capability", ["no_capability"]), ("within_policy", []))}   # session_internal is filtered like the B13 S1 ids
 
 
 def observed(names, **kw):
@@ -372,8 +374,12 @@ class ClassificationOnly(unittest.TestCase):
                 got[(n, i // 4, prof)] = (tool, reason, [c for c in caps if c not in B13S1_NEW_CAPS])
         want = {(r["fixture"], r["call"], r["profile"]): (r["tool"], r["reason"], r["caps"]) for r in PRE_B0F}
         self.assertEqual(sorted(got), sorted(want))
-        diff = {k: (want[k], got[k]) for k in want if want[k] != got[k] and k not in B0F_DIFFERS}
+        def d161(k):
+            e = D161_DIFFERS.get(want[k][0])
+            return e is not None and tuple(want[k][1:]) == e[0] and tuple(got[k][1:]) == e[1]
+        diff = {k: (want[k], got[k]) for k in want if want[k] != got[k] and k not in B0F_DIFFERS and not d161(k)}
         self.assertEqual(diff, {})
+        self.assertTrue(any(d161(k) for k in want))                 # the allowed change really happens
         for k in B0F_DIFFERS:
             self.assertNotEqual(want[k], got[k], k)
 

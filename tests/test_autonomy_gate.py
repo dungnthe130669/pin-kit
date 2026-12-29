@@ -171,6 +171,10 @@ def oracle_expect(tool, args, wd):
     if "argv_rules" in t:
         return None   # B13 S1: the bounded shell needs {profile, argv|target}; none of this generator's argument sets is well formed, so the gate parks (tests/test_bsh.py covers it)
     caps = set(t["capabilities"])
+    for a in (t.get("url_rules") or {}).get("args", ()):       # D-161: only the absent case is generated (URL forms: tests/test_gate_d161.py)
+        if a in args:
+            raise AssertionError("the generator has no url argument; extend the oracle before adding one")
+        caps |= set(t["url_rules"]["capabilities"])
     for r in t.get("arg_rules", ()):
         for a in r["args"]:
             if a in args:
