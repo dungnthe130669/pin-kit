@@ -10,7 +10,7 @@ KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # (policy_revision changes once: 5aecbef7... -> d9a4b762...); 0.25.24 made the `acl` protected pattern linear (same matches, new
 # revision); 0.25.28 added the `harness_extensions` protected entry and the `harness_links` names (D-156, new revision); 0.25.30 added
 # `network_internal`/`url_rules`, `auto_run_files`/`entry_dirs` and the `internal` class (D-161, new revision); the wheel must carry exactly this file.
-REVISION = "72a4a05ac79998ae4da9b60b3fb32be0b0e1e4fad961b3f3038d2bbde8ae3fea"
+REVISION = "15813b2ffb79e450d6ad90c6bad0d2174e389b88d5376d794a74b3c17e731f87"
 
 PROBE = r'''
 import json, os, sys
