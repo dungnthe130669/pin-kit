@@ -6,7 +6,8 @@ Contract: the wrapped program reads the hook event on stdin. Exit 0 with empty s
 shape is checked below, lets the harness go on (the JSON is passed through). EVERYTHING else becomes exit 2 (the harness
 blocks the call): exit 2, any other exit code, death by a signal, a program that cannot be started, a timeout (the
 program's process group is killed), stdout that is not one well-formed JSON object, stdout or stderr over the cap, and
-any error inside this wrapper itself. What this wrapper cannot turn into exit 2 (it is killed, or the harness's own hook
+any error inside this wrapper itself. The program runs with cwd `/`, so no relative path it uses resolves into the run's
+workdir (the run's cwd is still in the event JSON on stdin). What this wrapper cannot turn into exit 2 (it is killed, or the harness's own hook
 timeout fires first) is covered only by the harness setting `onFailure: "block"` that the launcher writes next to it.
 """
 import json
@@ -65,7 +66,7 @@ def run(argv, stdin_bytes):
     try:
         timeout, prog = parse(argv)
         p = subprocess.Popen(prog, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             start_new_session=True, close_fds=True)
+                             start_new_session=True, close_fds=True, cwd="/")
         try:
             out, err = p.communicate(stdin_bytes, timeout=timeout)
         except subprocess.TimeoutExpired:

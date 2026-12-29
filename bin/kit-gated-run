@@ -52,6 +52,8 @@ def main(a):
         kw = dict(tools=tools, plugin_dirs=o["--plugin-dir"], max_turns=int(o.get("--max-turns", "10")),
                   timeout=float(o.get("--timeout", "600")), hook_timeout=float(o.get("--hook-timeout", "60")),
                   claude=o.get("--cli", "claude"))
+        if any(v.startswith("-") or not v.strip() or v != v.strip() for v in [o["--model"]] + tools):
+            raise ValueError("a --model or --tools value starts with '-' or is blank (no pass-through flags)")
         if not tools or kw["max_turns"] < 1 or kw["timeout"] <= 0 or not 0 < kw["hook_timeout"] <= 3600:
             raise ValueError("bad limits or tool list")
     except (ValueError, OSError) as ex:

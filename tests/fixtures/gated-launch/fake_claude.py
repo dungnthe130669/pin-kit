@@ -54,6 +54,8 @@ for raw in sys.stdin:
             r = {"effective": eff, "sources": srcs}
         emit({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": r}})
     elif m.get("type") == "user":
+        if sc.get("exit_on_user"):
+            sys.exit(0)
         if sc.get("turn_before_init"):
             emit({"type": "assistant", "message": {"content": []}})
         init = {"type": "system", "subtype": "init", "claude_code_version": sc.get("version", "2.1.358"),

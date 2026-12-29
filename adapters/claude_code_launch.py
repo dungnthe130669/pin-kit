@@ -68,8 +68,36 @@ def inside(path, root):
     return r == root or r.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def child_env(environ):
-    return {k: environ[k] for k in ENV_PASS if k in environ}
+def child_env(environ, workdir):
+    """Allowlisted environment; PATH keeps only absolute entries outside the workdir (an empty or relative entry, an
+    in-project virtualenv or `node_modules/.bin` would let `#!/usr/bin/env`, `sh -c` hooks and the CLI's own lookups run
+    agent-written programs). Returns (env, number of PATH entries dropped)."""
+    env = {k: environ[k] for k in ENV_PASS if k in environ}
+    dropped = 0
+    if "PATH" in env:
+        keep = []
+        for e in env["PATH"].split(os.pathsep):
+            if not e or not os.path.isabs(e) or inside(e, workdir):
+                dropped += 1
+            else:
+                keep.append(e)
+        env["PATH"] = os.pathsep.join(keep)
+    return env, dropped
+
+
+def check_config_dir(env, workdir):
+    cfg = env.get("CLAUDE_CONFIG_DIR") or env.get("HOME")
+    if not cfg or not os.path.isabs(cfg):
+        raise Refusal("config_in_workdir", "neither an absolute CLAUDE_CONFIG_DIR nor HOME is set")
+    if inside(cfg, workdir):
+        raise Refusal("config_in_workdir", "the CLI's config directory (CLAUDE_CONFIG_DIR, else HOME) lies inside the workdir")
+
+
+def check_values(model, tools):
+    """No value the launcher puts on the command line may be read as a flag."""
+    for v in [model] + list(tools):
+        if not isinstance(v, str) or not v or v.startswith("-") or v != v.strip() or "," in v or any(c.isspace() for c in v):
+            raise Refusal("usage", "a --model or --tools value is empty, starts with '-' or holds a space or comma")
 
 
 def check_environment(environ):
@@ -305,7 +333,11 @@ def launch(prompt, workdir, model, hook_argv, tools=("Read",), plugin_dirs=(), m
         if not os.path.isdir(workdir):
             raise Refusal("workdir", "workdir is not a directory")
         wd = _real(workdir)
-        env = child_env(environ)
+        check_values(model, tools)
+        env, dropped = child_env(environ, wd)
+        if dropped:
+            err.write("NOTE: dropped %d PATH entr%s (empty, relative or inside the workdir)\n" % (dropped, "y" if dropped == 1 else "ies"))
+        check_config_dir(env, wd)
         exe = resolve_program(claude, env.get("PATH", ""))
         if not exe:
             raise Refusal("cli_missing", "the CLI executable was not found")
@@ -328,7 +360,11 @@ def launch(prompt, workdir, model, hook_argv, tools=("Read",), plugin_dirs=(), m
         tmp = tempfile.mkdtemp(prefix="kit-gated-")
         named = [("the CLI executable", exe), ("the interpreter", python), ("the kit installation", kit),
                  ("the hook program", hook0), ("the launcher's settings directory", tmp)]
-        named += [("a hook argument", a) for a in hook[1:] if os.path.exists(a)]
+        for a in hook[1:]:
+            if os.path.isabs(a):
+                named.append(("a hook argument", a))
+            elif os.path.lexists(os.path.join(wd, a)):
+                raise Refusal("program_in_workdir", "a relative hook argument names a path in the workdir (the hook runs with cwd /)")
         check_not_in_workdir(wd, named)
         check_managed_files(managed_dir, wd)
         flag = hook_settings(python, wrapper, hook, hook_timeout)
@@ -356,6 +392,8 @@ def launch(prompt, workdir, model, hook_argv, tools=("Read",), plugin_dirs=(), m
         while True:
             ln = proc.line(deadline)
             if ln is None:
+                if not seen_init:
+                    raise Refusal("init_missing", "the CLI ended or went silent after the prompt without system/init")
                 break
             try:
                 d = json.loads(ln)
@@ -389,6 +427,11 @@ def launch(prompt, workdir, model, hook_argv, tools=("Read",), plugin_dirs=(), m
         if proc:
             proc.kill()
         err.write("REFUSE [%s]: %s\n" % (r.code, r.detail))
+        return REFUSED
+    except OSError as ex:
+        if proc:
+            proc.kill()
+        err.write("REFUSE [cli_io]: %s while starting or talking to the CLI\n" % type(ex).__name__)
         return REFUSED
     finally:
         if proc and proc.p.poll() is None:

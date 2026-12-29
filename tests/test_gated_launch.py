@@ -299,6 +299,101 @@ class RefusesProgramsInWorkdir(Base):
         self.assertRefused("hook_missing", hook_argv=[os.path.join(self.root, "nope")])
 
 
+class Fix1Review(Base):
+    """Product-owner review 20261320, items 1-5."""
+
+    def test_relative_hook_argument_naming_a_workdir_file_is_refused(self):
+        script(os.path.join(self.wd, "hook.py"), "exit 0")
+        old = os.getcwd()
+        os.chdir(self.root)                     # launcher started elsewhere: hook.py does not exist relative to it
+        try:
+            self.assertRefused("program_in_workdir", hook_argv=["sh", "hook.py"])
+        finally:
+            os.chdir(old)
+
+    def test_hook_runs_with_cwd_root_not_the_workdir(self):
+        h = script(os.path.join(self.bin, "pwd.sh"), "cat >/dev/null; printf '%s' \"$(pwd)\" > " + os.path.join(self.root, "hookcwd") + "; exit 0")
+        self.scenario(hook_event=EV)
+        rc, out, err = self.run_launch(hook_argv=[h])
+        self.assertEqual(self.log()["hook"]["rc"], 0, err)
+        with open(os.path.join(self.root, "hookcwd")) as fh:
+            self.assertEqual(fh.read(), "/")
+
+    def test_path_entries_relative_empty_or_inside_the_workdir_are_dropped(self):
+        wbin = os.path.join(self.wd, "venv", "bin")
+        os.makedirs(wbin)
+        self.env["PATH"] = os.pathsep.join([wbin, "", "rel/bin", self.bin, os.environ.get("PATH", "/usr/bin:/bin")])
+        rc, out, err = self.run_launch()
+        self.assertEqual(rc, 0, err)
+        parts = self.log()["env"]["PATH"].split(os.pathsep)
+        self.assertNotIn(wbin, parts)
+        self.assertNotIn("", parts)
+        self.assertNotIn("rel/bin", parts)
+        self.assertIn(self.bin, parts)
+
+    def test_cli_found_only_in_a_workdir_path_entry_is_not_used(self):
+        wbin = os.path.join(self.wd, "bin")
+        os.makedirs(wbin)
+        shutil.copy(FAKE, os.path.join(wbin, "claude"))
+        os.chmod(os.path.join(wbin, "claude"), 0o755)
+        self.env["PATH"] = wbin + os.pathsep + "/usr/bin:/bin"
+        self.assertRefused("cli_missing", claude="claude")
+
+    def test_hook_found_only_in_a_workdir_path_entry_is_not_used(self):
+        wbin = os.path.join(self.wd, "bin")
+        os.makedirs(wbin)
+        script(os.path.join(wbin, "myhook"), "exit 0")
+        self.env["PATH"] = wbin + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin")
+        self.assertRefused("hook_missing", hook_argv=["myhook"])
+
+    def test_config_dir_inside_the_workdir(self):
+        self.env["CLAUDE_CONFIG_DIR"] = os.path.join(self.wd, "cfg")
+        self.assertRefused("config_in_workdir")
+
+    def test_home_inside_the_workdir_when_config_dir_unset(self):
+        self.env["HOME"] = self.wd
+        self.assertRefused("config_in_workdir")
+
+    def test_home_inside_the_workdir_is_fine_when_config_dir_is_outside(self):
+        self.env["HOME"] = self.wd
+        self.env["CLAUDE_CONFIG_DIR"] = os.path.join(self.root, "cfg")
+        rc, out, err = self.run_launch()
+        self.assertEqual((rc, err), (0, ""))
+
+    def test_eof_after_the_prompt_without_init_is_a_refusal(self):
+        self.scenario(exit_on_user=True)
+        rc, out, err = self.run_launch()
+        self.assertEqual(rc, L.REFUSED, (out, err))
+        self.assertIn("REFUSE [init_missing]", err)
+
+    def test_broken_pipe_is_a_refusal_not_a_traceback(self):
+        real = L._Proc.send
+
+        def broken(self_, obj):
+            if obj.get("type") == "user":
+                raise BrokenPipeError(32, "Broken pipe")
+            return real(self_, obj)
+        L._Proc.send = broken
+        try:
+            rc, out, err = self.run_launch()
+        finally:
+            L._Proc.send = real
+        self.assertEqual(rc, L.REFUSED)
+        self.assertIn("REFUSE [cli_io]", err)
+
+    def test_cli_that_cannot_be_executed_is_a_refusal(self):
+        with open(self.claude, "w") as fh:
+            fh.write("\x7fELFgarbage")
+        rc, out, err = self.run_launch()
+        self.assertEqual(rc, L.REFUSED)
+        self.assertIn("REFUSE [cli_io]", err)
+
+    def test_model_or_tool_starting_with_a_dash_is_refused(self):
+        self.assertRefused("usage", model="--dangerously-skip-permissions")
+        self.assertRefused("usage", tools=["Read", "--bare"])
+        self.assertRefused("usage", tools=["-x"])
+
+
 class WrapperFailsClosed(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="glw-")
@@ -353,6 +448,13 @@ class Cli(unittest.TestCase):
                             "--bare"], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 2)
         self.assertIn("usage error", r.stderr)
+
+    def test_dash_values_are_usage_errors(self):
+        for extra in (["--model", "-x", "--tools", "Read"], ["--model", "m", "--tools", "-bare"], ["--model", "m", "--tools", "Read,-x"]):
+            r = subprocess.run([sys.executable, self.BIN, "--workdir", "/tmp", "--hook", "x", "--prompt", "p"] + extra,
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 2, (extra, r.stderr))
+            self.assertIn("usage error", r.stderr)
 
     def test_help(self):
         r = subprocess.run([sys.executable, self.BIN, "--help"], capture_output=True, text=True, timeout=30)
