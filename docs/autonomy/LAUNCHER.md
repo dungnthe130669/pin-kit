@@ -12,6 +12,21 @@ sandbox and no separate gate uid. It checks one start-up, for one CLI version (2
 
 `<cc>` stands for Claude Code's `.claude` configuration directory, as in ANTHROPIC-FIRST.md.
 
+## The one supported invocation
+
+`python3 -I /path/to/kit-gated-run ...`. The tool must run in Python's isolated mode: no `PYTHONPATH`, no user site, no
+script directory or cwd on `sys.path`. Before anything else it checks `sys.flags.isolated` and, if that is 0, refuses with
+`REFUSE [not_isolated]` (exit 3) before importing anything that could come from `sys.path`. Tests show that with -I, modules
+planted through `PYTHONPATH` and the cwd (`shlex`, `sitecustomize`, `usercustomize`, `json`, `core`) do not run.
+- From a checkout the shebang is `#!/usr/bin/env -S python3 -I`, so `bin/kit-gated-run ...` or a symlink to it works too.
+- A pip-installed copy (wheel or editable) does NOT keep the flag. pip rewrites `#!python...` to the bare interpreter path.
+  Started by name it refuses; run it as `<venv>/bin/python -I <venv>/bin/kit-gated-run`, which imports the kit from
+  site-packages. `scripts/install-check.sh` checks both.
+- `python3 bin/kit-gated-run` (no -I) refuses. **The refusal comes after `site` has run**: a `sitecustomize` planted through
+  `PYTHONPATH` or the user site has already executed by then. That is why -I is the only supported start.
+- Under -I, `site` still processes `.pth` files and `sitecustomize` in site-packages. An agent-writable site-packages is
+  deployment requirement D1 (and AUT-47), not something the launcher checks.
+
 ## How it starts a run
 
 1. **Before any process starts**, it refuses when: `CLAUDE_CODE_SIMPLE` (what `--bare` sets) or `CLAUDE_CODE_SAFE_MODE` (what
@@ -47,13 +62,15 @@ sandbox and no separate gate uid. It checks one start-up, for one CLI version (2
    - a plugin is neither built-in (`path == "builtin"` and source `...@builtin`) nor one of the operator's `--plugin-dir`
      directories (a non-built-in plugin not on the reviewed allowlist);
    - a plugin path lies inside the workdir;
-   - `error_count` is not 0, or an MCP server is listed;
+   - the answers do not have the exact shapes probed with 2.1.358: each body an object, `claude_code_version` a probed string,
+     `plugins` a list, `error_count` an integer (not a boolean) equal to 0, `mcpServers` present and `[]`
+     (`control_unexpected`, `plugin_error`, `mcp_server`);
    - a settings source other than the launcher's own `flagSettings` is loaded, or that source differs from the file it wrote;
    - the effective settings set `disableAllHooks`, `allowManagedHooksOnly`, `enabledPlugins`, a hooks-off or plugin
      variable in `env`, a directory marketplace inside the workdir, or hooks that differ from the launcher's hook;
    - any answer is missing (60 s), refused or malformed, or a `system/init` or turn output arrives before the prompt.
 6. Only then does it send the prompt. It checks the `system/init` event that follows (version, permission mode,
-   plugin list equal to the checked list, no MCP servers) and kills the run on a mismatch. **This second check is racy**:
+   plugin list equal to the checked list, `mcp_servers` present and `[]`) and kills the run on a mismatch. **This second check is racy**:
    by then the model may already be working, so it is a tripwire, not the guarantee. The guarantee is step 5.
 7. Stream-json lines go to stdout. Stdin is closed after the `result` event. On `--timeout` the process group is killed and
    the exit code is 124. If the CLI ends or goes silent after the prompt without a `system/init`, that is `init_missing`
@@ -82,7 +99,7 @@ detect what got through anyway.
 | exit 2 | blocks | blocks (probe B) |
 | any other exit code, crash, signal | "Non-blocking error ... The action proceeds unless ... `onFailure` ... `"block"`" | wrapper -> exit 2 (tests; probe D: an uncaught Python exception blocked a Write) |
 | exit 0 with stdout that is not valid JSON | non-blocking error, call proceeds | wrapper -> exit 2 (tests; probe D: plain text on Edit blocked) |
-| exit 0 with a JSON object of unknown shape | schema failure, call proceeds | wrapper refuses unknown top-level keys, a malformed `hookSpecificOutput`, an unknown `permissionDecision` -> exit 2 (tests) |
+| exit 0 with a JSON object of unknown shape | schema failure, call proceeds | wrapper refuses unknown top-level keys and wrong value types (`continue`/`suppressOutput` bool; `stopReason`/`systemMessage` string; `hookSpecificOutput` an object with `hookEventName == "PreToolUse"`; `permissionDecision` one of `allow`/`deny`/`ask`/`defer`; `permissionDecisionReason`/`additionalContext` string; `updatedInput` object), and NaN/Infinity anywhere -> exit 2 (one test per shape) |
 | program missing | "failing to start" = non-blocking | wrapper -> exit 2 (tests); `onFailure: "block"` also blocked a missing program (probe C) |
 | hook timeout | "a timed-out ... hook doesn't block the tool call, except for hooks whose failure blocks the action" | wrapper kills the process group and exits 2 at its own timeout (tests); the harness timeout with `onFailure: "block"` also blocked (probe C) |
 | output over 1 MiB | - | exit 2 (tests) |
@@ -95,7 +112,7 @@ run with exit 0 (ANTHROPIC-FIRST.md).
 
 ## Probe table (Claude Code 2.1.358, `claude -p --model haiku`, fresh `mktemp -d`, scratch `CLAUDE_CONFIG_DIR`, 2026-12-29)
 
-12 CLI starts in total, 5 of them with a prompt (B, P9, C, D, F1). Every one had `timeout` and explicit `--tools` or `--allowedTools`,
+13 CLI starts in total, 6 of them with a prompt (B, P9, C, D, F1, F2). Every one had `timeout` and explicit `--tools` or `--allowedTools`,
 and none had `--dangerously-skip-permissions`. Nothing was written under the real user config directory or `/etc`.
 
 | # | what | result | kind |
@@ -111,6 +128,7 @@ and none had `--dangerously-skip-permissions`. Nothing was written under the rea
 | B | launcher, no mod; hook exit 2 on Write, exit 0 otherwise | Read ran (negative control: the allowed call works); Write blocked (`PreToolUse:Write hook error`), no file | **shown** (acceptance) |
 | C | raw CLI, `onFailure: "block"` on `sleep` past `timeout`, on a missing program, on `exit 1`; `exit 1` without it | the first three blocked (`blocking because onFailure is "block"`); the last ran (Grep result returned) | **shown** |
 | D | launcher; hook raises on Write, prints plain text with exit 0 on Edit | both blocked by the wrapper, Read ran, files unchanged | **shown** |
+| F2 | after the second review fixes: `python3 -I bin/kit-gated-run`, exact control-answer shapes, hook exit 2 on Write | the real CLI passed every shape check (run started); init `mcp_servers: []`; Read ran, Write blocked, no file. P3 had already shown `error_count: 0` (int) and `mcpServers: []` | **shown** |
 | F1 | after the review fixes (2026-12-30): launcher, hook exit 2 on Write, logging its own cwd | Read ran, Write blocked, no file; the hook's cwd was `/` and the event's `cwd` was the workdir | **shown** |
 | - | hooks.md exit-code table, timeouts, `onFailure`; settings.md / managed-settings.md file locations; agent-sdk typescript `reloadPlugins` answer shape | quoted above | **read only** |
 | - | the guard-loaded setup (managed settings, Team/Enterprise login), `allowManagedModsOnly`, the name of a managed settings source in `get_settings`, `--plugin-url`, a trusted folder, Windows/macOS paths, server-managed settings | the launcher refuses any settings source but its own, so these setups refuse rather than run | **untested** |
@@ -120,7 +138,7 @@ and none had `--dangerously-skip-permissions`. Nothing was written under the rea
 `hooks_off_env`, `plugin_dirs_env`, `workdir`, `cli_missing`, `hook_missing`, `program_in_workdir`, `plugin_in_workdir`,
 `plugin_not_allowed`, `plugin_error`, `mcp_server`, `settings_unreadable`, `settings_unparseable`, `hooks_off`,
 `settings_source`, `cli_version`, `control_unanswered`, `control_error`, `control_unexpected`, `config_in_workdir`, `usage`,
-`cli_io`, then after the prompt (racy tripwire, the run is killed) `init_missing`, `init_mismatch`, and `timeout` (exit 124).
+`cli_io`, `not_isolated` (from `bin/kit-gated-run`, before anything else), then after the prompt (racy tripwire, the run is killed) `init_missing`, `init_mismatch`, and `timeout` (exit 124).
 
 ## Extending to another CLI version
 
