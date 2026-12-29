@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """kit-gated-run --workdir DIR --model M --hook 'PROGRAM [ARG...]' (--prompt TEXT | --prompt-file F)
               [--tools Read,Write] [--plugin-dir DIR]... [--max-turns N] [--timeout SECONDS] [--hook-timeout SECONDS]
               [--cli PATH]
@@ -6,8 +6,17 @@ Start ONE headless Claude Code run with the operator's PreToolUse hook (wrapped 
 (exit 3, `REFUSE [code]: reason` on stderr, nothing sent to the model) when that hook could be overridden by a
 plugin/mod or would not run (AUT-82). There are no pass-through flags and the child environment is an allowlist.
 Does NOT make the gate's decisions and does NOT protect a run from an agent with the same uid (no sandbox, AUT-11).
-Exit: the CLI's own code, 3 refused, 124 timeout, 2 usage. docs/autonomy/LAUNCHER.md."""
-import sys as _sys
+Exit: the CLI's own code, 3 refused, 124 timeout, 2 usage. docs/autonomy/LAUNCHER.md.
+Supported invocation: `python3 -I /path/to/kit-gated-run ...` (works for a checkout and for a pip-installed copy, whose
+packages are found in site-packages). From a checkout the shebang also starts Python with -I, so `bin/kit-gated-run ...`
+(or a symlink to it) works too. A pip-installed script does NOT keep the flag (pip rewrites the shebang to the bare
+interpreter), so it refuses when started by name. Without -I (e.g. `python3 bin/kit-gated-run`) it refuses with `REFUSE [not_isolated]` (exit 3) before importing anything
+that could come from sys.path; a sitecustomize found through PYTHONPATH or the user site may already have run by then."""
+import sys as _sys  # builtin module: nothing from sys.path is imported before this check
+if not _sys.flags.isolated:
+    _sys.stderr.write("REFUSE [not_isolated]: start it as `python3 -I <path to kit-gated-run> ...` (a pip-installed copy loses the "
+                      "shebang's -I)\n")
+    raise SystemExit(3)
 if _sys.argv[1:2] in (["--help"], ["-h"]) or not _sys.argv[1:]:
     print(__doc__)
     raise SystemExit(0 if _sys.argv[1:] else 2)

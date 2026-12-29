@@ -192,11 +192,20 @@ def _is_builtin(p):
     return p.get("path") == "builtin" and str(p.get("source", "")).endswith("@builtin")
 
 
+def check_reload_shape(ans):
+    """Exact shapes of the reload_plugins answer (probed 2.1.358: plugins list, error_count 0, mcpServers [])."""
+    if not isinstance(ans.get("plugins"), list):
+        raise Refusal("control_unexpected", "reload_plugins: plugins is not a list")
+    ec = ans.get("error_count")
+    if type(ec) is not int:
+        raise Refusal("control_unexpected", "reload_plugins: error_count is not an integer")
+    if "mcpServers" not in ans or not isinstance(ans["mcpServers"], list):
+        raise Refusal("control_unexpected", "reload_plugins: mcpServers is not a list")
+
+
 def check_plugins(plugins, error_count, allowed_dirs, workdir):
-    if error_count:
-        raise Refusal("plugin_error", "%d plugin load error(s)" % int(error_count) if isinstance(error_count, int) else "plugin load errors")
-    if not isinstance(plugins, list):
-        raise Refusal("control_unexpected", "plugin list missing")
+    if error_count != 0:
+        raise Refusal("plugin_error", "%d plugin load error(s)" % error_count)
     for p in plugins:
         if not isinstance(p, dict) or not isinstance(p.get("path"), str):
             raise Refusal("control_unexpected", "malformed plugin entry")
@@ -297,7 +306,10 @@ def _control(proc, deadline, early):
             if rid in reqs:
                 if r.get("subtype") != "success":
                     raise Refusal("control_error", "%s was refused by the harness" % _ri(reqs[rid]))
-                got[rid] = r.get("response") or {}
+                body = r.get("response")
+                if not isinstance(body, dict):
+                    raise Refusal("control_unexpected", "%s answer body is not an object" % _ri(reqs[rid]))
+                got[rid] = body
             continue
         if d.get("type") == "system" and d.get("subtype") != "init":
             early.append(ln)
@@ -317,8 +329,8 @@ def check_init(d, version, plugins, tools):
     have = d.get("plugins")
     if not isinstance(have, list) or sorted((p.get("name"), p.get("path")) for p in have if isinstance(p, dict)) != want:
         raise Refusal("init_mismatch", "init plugin list differs from the checked list")
-    if d.get("mcp_servers"):
-        raise Refusal("init_mismatch", "init lists MCP servers")
+    if d.get("mcp_servers") != []:
+        raise Refusal("init_mismatch", "init mcp_servers is missing, not a list, or not empty")
 
 
 def launch(prompt, workdir, model, hook_argv, tools=("Read",), plugin_dirs=(), max_turns=10, timeout=600.0,
@@ -379,9 +391,10 @@ def launch(prompt, workdir, model, hook_argv, tools=("Read",), plugin_dirs=(), m
         version = got["k1"].get("claude_code_version")
         if version not in PROBED_CLI_VERSIONS:
             raise Refusal("cli_version", "CLI version %s was not probed (PROBED_CLI_VERSIONS)" % _ri(version))
-        plugins = got["k2"].get("plugins")
-        check_plugins(plugins, got["k2"].get("error_count", 1), allowed, wd)
-        if got["k2"].get("mcpServers"):
+        check_reload_shape(got["k2"])
+        plugins = got["k2"]["plugins"]
+        check_plugins(plugins, got["k2"]["error_count"], allowed, wd)
+        if got["k2"]["mcpServers"] != []:
             raise Refusal("mcp_server", "MCP servers are connected")
         check_settings_answer(got["k3"], flag, wd)
         # --- verdict reached with no user message sent: start the turn

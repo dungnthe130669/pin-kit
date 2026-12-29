@@ -394,6 +394,95 @@ class Fix1Review(Base):
         self.assertRefused("usage", tools=["-x"])
 
 
+class Fix2Shapes(Base):
+    """Other-vendor review 20261321 item 2: control answers must have exact shapes, not truthiness."""
+
+    def test_error_count_must_be_an_int_zero(self):
+        for bad in (None, False, "0", 0.0, [], {}):
+            self.scenario(error_count=bad)
+            self.assertRefused("control_unexpected" if bad is not False else "control_unexpected")
+
+    def test_error_count_missing(self):
+        self.scenario(omit_reload=["error_count"])
+        self.assertRefused("control_unexpected")
+
+    def test_plugins_must_be_a_list(self):
+        for bad in ({}, "x", None):
+            self.scenario(plugins_raw=bad)
+            self.assertRefused("control_unexpected")
+
+    def test_mcp_servers_must_be_present_and_an_empty_list(self):
+        self.scenario(omit_reload=["mcpServers"])
+        self.assertRefused("control_unexpected")
+        for bad in ({}, "", None, 0, False):
+            self.scenario(mcpServers=bad)
+            self.assertRefused("control_unexpected")
+
+    def test_control_response_body_must_be_an_object(self):
+        for sub in ("initialize", "reload_plugins", "get_settings"):
+            for bad in (None, [], "x"):
+                self.scenario(raw_body={sub: bad})
+                self.assertRefused("control_unexpected")
+
+    def test_version_must_be_a_string(self):
+        self.scenario(version=2.1)
+        self.assertRefused("cli_version")
+
+    def test_init_mcp_servers_must_be_present_and_an_empty_list(self):
+        for ov in ({"mcp_servers": None}, {"mcp_servers": {}}, {"mcp_servers": ""}):
+            self.scenario(init_override=ov)
+            rc, out, err = self.run_launch()
+            self.assertIn("REFUSE [init_mismatch]", err, ov)
+        self.scenario(init_drop=["mcp_servers"])
+        rc, out, err = self.run_launch()
+        self.assertIn("REFUSE [init_mismatch]", err)
+
+
+class Fix2Isolation(unittest.TestCase):
+    """Item 1: the entry point runs isolated and refuses when it is not; a planted module never runs the supported way."""
+    BIN = os.path.join(KIT, "bin", "kit-gated-run")
+
+    def setUp(self):
+        self.d = os.path.realpath(tempfile.mkdtemp(prefix="gli-"))
+        self.addCleanup(shutil.rmtree, self.d, True)
+        for mod in ("shlex", "sitecustomize", "usercustomize", "json", "core"):
+            with open(os.path.join(self.d, mod + ".py"), "w") as fh:
+                fh.write("open(%r, 'a').write(%r)\n" % (os.path.join(self.d, "MARKER"), mod + "\n"))
+        self.env = dict(os.environ, PYTHONPATH=self.d, PYTHONSTARTUP=os.path.join(self.d, "shlex.py"))
+
+    def run_(self, argv):
+        return subprocess.run(argv, cwd=self.d, env=self.env, capture_output=True, text=True, timeout=60)
+
+    def marker(self):
+        p = os.path.join(self.d, "MARKER")
+        return open(p).read() if os.path.exists(p) else ""
+
+    def test_shebang_runs_isolated(self):
+        with open(self.BIN) as fh:
+            first = fh.readline().split()
+        self.assertEqual(first[-1], "-I", first)
+
+    def test_supported_invocation_runs_no_planted_module(self):
+        for argv in ([self.BIN, "--help"], [self.BIN, "--zz-not-a-flag"], [sys.executable, "-I", self.BIN, "--help"]):
+            r = self.run_(argv)
+            self.assertNotIn("not_isolated", r.stderr, argv)
+            self.assertEqual(self.marker(), "", argv)
+
+    def test_through_a_symlink(self):
+        ln = os.path.join(self.d, "kgr")
+        os.symlink(self.BIN, ln)
+        r = self.run_([ln, "--help"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.marker(), "")
+
+    def test_not_isolated_is_refused_before_any_sys_path_import(self):
+        r = self.run_([sys.executable, self.BIN, "--help"])
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("REFUSE [not_isolated]", r.stderr)
+        self.assertNotIn("shlex", self.marker())      # sitecustomize may already have run: that is why -I is the only way
+        self.assertNotIn("core", self.marker())
+
+
 class WrapperFailsClosed(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="glw-")
@@ -426,6 +515,42 @@ class WrapperFailsClosed(unittest.TestCase):
                     '"permissionDecision": "yes"}}', '{"x":1}\\n{"y":2}'):
             self.assertEqual(self.wrap("printf '%s' '" + out + "'")[0], 2, out)
 
+    def test_malformed_value_types_become_2(self):
+        bad = [
+            {"continue": "yes"}, {"continue": 1}, {"suppressOutput": "true"}, {"stopReason": 5}, {"systemMessage": ["x"]},
+            {"hookSpecificOutput": None}, {"hookSpecificOutput": []}, {"hookSpecificOutput": {}},
+            {"hookSpecificOutput": {"hookEventName": "PostToolUse"}},
+            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": None}},
+            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": ["allow"]}},
+            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecisionReason": 3}},
+            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": {}}},
+            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": "x"}},
+            {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": []}},
+        ]
+        for doc in bad:
+            path = os.path.join(self.d, "out.json")
+            with open(path, "w") as fh:
+                json.dump(doc, fh)
+            self.assertEqual(self.wrap("cat >/dev/null; cat " + path)[0], 2, doc)
+
+    def test_nan_and_infinity_become_2(self):
+        for raw in ('{"stopReason": "x", "continue": NaN}', '{"x": Infinity}', '{"systemMessage": -Infinity}',
+                    '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {"n": NaN}}}'):
+            path = os.path.join(self.d, "out.json")
+            with open(path, "w") as fh:
+                fh.write(raw)
+            self.assertEqual(self.wrap("cat >/dev/null; cat " + path)[0], 2, raw)
+
+    def test_well_typed_full_output_passes(self):
+        doc = {"continue": True, "suppressOutput": False, "stopReason": "s", "systemMessage": "m",
+               "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "r",
+                                      "additionalContext": "c", "updatedInput": {"file_path": "/x"}}}
+        path = os.path.join(self.d, "out.json")
+        with open(path, "w") as fh:
+            json.dump(doc, fh)
+        rc, out = self.wrap("cat >/dev/null; cat " + path)
+        self.assertEqual((rc, json.loads(out)), (0, doc))
+
     def test_clean_exit_0_passes_through(self):
         self.assertEqual(self.wrap("cat >/dev/null; exit 0"), (0, ""))
         doc = '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "r"}}'
@@ -444,20 +569,20 @@ class Cli(unittest.TestCase):
     BIN = os.path.join(KIT, "bin", "kit-gated-run")
 
     def test_no_pass_through_flags(self):
-        r = subprocess.run([sys.executable, self.BIN, "--workdir", "/tmp", "--model", "m", "--hook", "x", "--prompt", "p",
+        r = subprocess.run([sys.executable, "-I", self.BIN, "--workdir", "/tmp", "--model", "m", "--hook", "x", "--prompt", "p",
                             "--bare"], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 2)
         self.assertIn("usage error", r.stderr)
 
     def test_dash_values_are_usage_errors(self):
         for extra in (["--model", "-x", "--tools", "Read"], ["--model", "m", "--tools", "-bare"], ["--model", "m", "--tools", "Read,-x"]):
-            r = subprocess.run([sys.executable, self.BIN, "--workdir", "/tmp", "--hook", "x", "--prompt", "p"] + extra,
+            r = subprocess.run([sys.executable, "-I", self.BIN, "--workdir", "/tmp", "--hook", "x", "--prompt", "p"] + extra,
                                capture_output=True, text=True, timeout=30)
             self.assertEqual(r.returncode, 2, (extra, r.stderr))
             self.assertIn("usage error", r.stderr)
 
     def test_help(self):
-        r = subprocess.run([sys.executable, self.BIN, "--help"], capture_output=True, text=True, timeout=30)
+        r = subprocess.run([sys.executable, "-I", self.BIN, "--help"], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0)
         self.assertIn("same uid", r.stdout)
 

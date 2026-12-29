@@ -44,7 +44,10 @@ for raw in sys.stdin:
         if sub == "initialize":
             r = {"claude_code_version": sc.get("version", "2.1.358")}
         elif sub == "reload_plugins":
-            r = {"plugins": plugins, "error_count": sc.get("error_count", 0), "mcpServers": sc.get("mcpServers", [])}
+            r = {"plugins": sc.get("plugins_raw", plugins), "error_count": sc.get("error_count", 0),
+                 "mcpServers": sc.get("mcpServers", [])}
+            for k in sc.get("omit_reload", []):
+                r.pop(k, None)
         else:
             fs = flag_settings()
             srcs = ([{"source": "flagSettings", "settings": fs}] if fs is not None and not sc.get("drop_flag") else [])
@@ -52,6 +55,8 @@ for raw in sys.stdin:
             eff = dict(fs or {})
             eff.update(sc.get("effective_extra", {}))
             r = {"effective": eff, "sources": srcs}
+        if sub in sc.get("raw_body", {}):
+            r = sc["raw_body"][sub]
         emit({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": r}})
     elif m.get("type") == "user":
         if sc.get("exit_on_user"):
@@ -62,6 +67,8 @@ for raw in sys.stdin:
                 "permissionMode": "dontAsk", "plugins": [{"name": p["name"], "path": p["path"]} for p in plugins],
                 "mcp_servers": [], "tools": ["Read"]}
         init.update(sc.get("init_override", {}))
+        for k in sc.get("init_drop", []):
+            init.pop(k, None)
         emit(init)
         if sc.get("hook_event"):
             h = flag_settings()["hooks"]["PreToolUse"][0]["hooks"][0]

@@ -30,12 +30,22 @@ def _block(reason):
         os._exit(2)
 
 
+def _no_constant(name):
+    raise ValueError("NaN/Infinity is not JSON")
+
+
+TOP_TYPES = {"continue": bool, "suppressOutput": bool, "stopReason": str, "systemMessage": str, "hookSpecificOutput": dict}
+HSO_TYPES = {"hookEventName": str, "permissionDecision": str, "permissionDecisionReason": str, "updatedInput": dict,
+             "additionalContext": str}
+
+
 def output_problem(out):
-    """None when stdout (bytes) is acceptable on exit 0, else a short reason."""
+    """None when stdout (bytes) is acceptable on exit 0, else a short reason. Keys AND value types are checked; NaN and
+    Infinity anywhere are refused."""
     if not out.strip():
         return None
     try:
-        doc = json.loads(out.decode("utf-8"))
+        doc = json.loads(out.decode("utf-8"), parse_constant=_no_constant)
     except (UnicodeDecodeError, ValueError):
         return "stdout is not one JSON object"
     if not isinstance(doc, dict):
@@ -43,10 +53,16 @@ def output_problem(out):
     extra = set(doc) - TOP_KEYS
     if extra:
         return "unknown output keys %s" % sorted(extra)
-    hso = doc.get("hookSpecificOutput")
-    if hso is not None:
-        if not isinstance(hso, dict) or set(hso) - HSO_KEYS or hso.get("hookEventName") != "PreToolUse":
+    for k, t in TOP_TYPES.items():
+        if k in doc and not isinstance(doc[k], t):
+            return "%s has the wrong type" % k
+    if "hookSpecificOutput" in doc:
+        hso = doc["hookSpecificOutput"]
+        if set(hso) - HSO_KEYS or hso.get("hookEventName") != "PreToolUse":
             return "malformed hookSpecificOutput"
+        for k, t in HSO_TYPES.items():
+            if k in hso and not isinstance(hso[k], t):
+                return "hookSpecificOutput.%s has the wrong type" % k
         if "permissionDecision" in hso and hso["permissionDecision"] not in DECISIONS:
             return "unknown permissionDecision"
     return None

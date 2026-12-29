@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Stdlib-only lint: py_compile every Python source (incl. extension-less bin/ scripts) + simple style rules.
 Rules: no tabs, no trailing whitespace, file ends with exactly one newline, no bare `except:`, no `print(` left in
-core/ modules (core returns data; CLIs print), no merge-conflict markers, every bin/ script has a python shebang and
-is executable. Exit 1 on any finding. Usage: python3 scripts/lint.py"""
+core/ modules (core returns data; CLIs print), no merge-conflict markers, every bin/ script has a python shebang (`#!/usr/bin/env python3`,
+or `#!/usr/bin/env -S python3 -I` for a tool that must run isolated) and is executable. Exit 1 on any finding. Usage: python3 scripts/lint.py"""
 import os, py_compile, re, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,7 +31,7 @@ def main():
             bad.append("%s: does not compile: %s" % (rel, str(ex).strip().splitlines()[-1]))
             continue
         if rel.startswith("bin/"):
-            if not data.startswith("#!/usr/bin/env python3"):
+            if not (data.startswith("#!/usr/bin/env python3") or data.startswith("#!/usr/bin/env -S python3 -I\n")):
                 bad.append("%s: missing python3 shebang" % rel)
             if not os.access(p, os.X_OK):
                 bad.append("%s: not executable" % rel)

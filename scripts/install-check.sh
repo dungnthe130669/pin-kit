@@ -25,7 +25,14 @@ want="kit-audit kit-bench kit-bsh kit-calibrate kit-config kit-conformance kit-c
 n=0
 for t in $want; do
   [ -x "$B/$t" ] || { echo "MISSING console script: $t"; exit 1; }
-  "$B/$t" --help >/dev/null || { echo "FAILED: $t --help"; exit 1; }
+  if [ "$t" = kit-gated-run ]; then
+    # must run isolated; pip drops the shebang's -I, so the installed script refuses by name and runs under python -I
+    set +e; "$B/$t" --help >/dev/null 2>"$V/kgr.err"; rc=$?; set -e
+    [ "$rc" = 3 ] && grep -q "not_isolated" "$V/kgr.err" || { echo "FAILED: $t without -I must refuse (rc=$rc)"; exit 1; }
+    (cd "$V" && "$B/python" -I "$B/$t" --help >/dev/null) || { echo "FAILED: python -I $t --help"; exit 1; }
+  else
+    "$B/$t" --help >/dev/null || { echo "FAILED: $t --help"; exit 1; }
+  fi
   n=$((n+1))
 done
 # every bin/ tool in the repo must be in the install list (catches a forgotten script-files entry)
