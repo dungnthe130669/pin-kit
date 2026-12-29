@@ -16,8 +16,11 @@ sandbox and no separate gate uid. It checks one start-up, for one CLI version (2
 
 1. **Before any process starts**, it refuses when: `CLAUDE_CODE_SIMPLE` (what `--bare` sets) or `CLAUDE_CODE_SAFE_MODE` (what
    `--safe-mode` sets) is set in its own environment; `CLAUDE_CODE_PLUGIN_DIRS` is set; the workdir holds (by real path)
-   the CLI executable, the Python interpreter, the kit installation, the hook program, an existing path among the hook's
-   arguments, the launcher's settings directory, or a `--plugin-dir`; a managed settings file under `/etc/claude-code/`
+   the CLI executable, the Python interpreter, the kit installation, the hook program, an absolute path among the hook's
+   arguments, the launcher's settings directory, or a `--plugin-dir`; a relative hook argument names an existing path
+   relative to the workdir; the CLI's config directory (`CLAUDE_CONFIG_DIR`, else `HOME`) lies inside the workdir or is
+   not set; a `--model` or `--tools` value is empty, starts with `-` or holds a space or comma (the CLI reports these as
+   usage errors, exit 2); a managed settings file under `/etc/claude-code/`
    (`managed-settings.json`, `managed-settings.d/*.json`, `managed-mcp.json`) cannot be listed, read or parsed, or
    sets `disableAllHooks`, `allowManagedHooksOnly`, one of the variables above in `env`, or a directory marketplace
    inside the workdir.
@@ -28,10 +31,16 @@ sandbox and no separate gate uid. It checks one start-up, for one CLI version (2
    `--resume` or `--dangerously-skip-permissions` can be added.
 3. **The child environment is an allowlist** (`ENV_PASS`: `PATH`, `HOME`, locale, `CLAUDE_CONFIG_DIR`, and the auth, model and
    proxy variables by name). The launcher never prints, logs or compares their values. Everything else is dropped,
-   including `NODE_OPTIONS`.
+   including `NODE_OPTIONS`. **`PATH` is filtered:** empty, relative and workdir entries (an activated in-project
+   virtualenv, `node_modules/.bin`) are dropped, with a `NOTE:` line on stderr giving the count. The CLI and the hook program
+   are resolved against the filtered `PATH`, so a program found only in the workdir is `cli_missing`/`hook_missing`.
+   Dropping rather than refusing: an activated in-project environment is common, and once its entries are dropped nothing
+   resolves through them, so refusing would cost availability and gain nothing.
 4. **The hook is wrapped.** The settings file has one PreToolUse hook (`matcher "*"`, exec form):
    `<python> -I adapters/hook_failclosed.py --timeout S -- <hook program, real path> <args>`, with `onFailure: "block"` and
-   a harness timeout 15 s longer than the wrapper's. Exit 2 from the wrapper blocks the call.
+   a harness timeout 15 s longer than the wrapper's. Exit 2 from the wrapper blocks the call. **The wrapper starts the hook
+   with cwd `/`**, not the run's workdir, so no relative path the hook uses (a script name, `-m module`, a config file it
+   opens, `sh -c` text) resolves into the workdir.
 5. **The check, before the prompt.** It sends three control requests over stdin: `initialize`, `reload_plugins` and
    `get_settings`. It writes no user message until all three answers have been checked. It refuses when:
    - the CLI version is not in `PROBED_CLI_VERSIONS`;
@@ -47,7 +56,14 @@ sandbox and no separate gate uid. It checks one start-up, for one CLI version (2
    plugin list equal to the checked list, no MCP servers) and kills the run on a mismatch. **This second check is racy**:
    by then the model may already be working, so it is a tripwire, not the guarantee. The guarantee is step 5.
 7. Stream-json lines go to stdout. Stdin is closed after the `result` event. On `--timeout` the process group is killed and
-   the exit code is 124.
+   the exit code is 124. If the CLI ends or goes silent after the prompt without a `system/init`, that is `init_missing`
+   (exit 3), never the child's own code. An OSError while starting or talking to the CLI (a broken pipe, an executable
+   that cannot be run) is `REFUSE [cli_io]`.
+
+**What a hook author must assume.** The hook runs with cwd `/` and the allowlisted environment (filtered `PATH`). Name every
+file it needs by absolute path, outside the workdir. The run's working directory is the `cwd` field of the event on stdin,
+and Claude Code also exports `CLAUDE_PROJECT_DIR`. A hook that reads or runs anything under those paths is reading what the
+agent can write. Exit 2 blocks the call; any other failure also blocks (wrapper); exit 0 lets it go on.
 
 **Why step 5 has no race (probe P1-P3).** In `--input-format stream-json` mode the CLI printed no `system/init` and started no
 turn while no user message had arrived (P1: 15 s, no output). It answered `initialize` and `reload_plugins` at once without a
@@ -79,7 +95,7 @@ run with exit 0 (ANTHROPIC-FIRST.md).
 
 ## Probe table (Claude Code 2.1.358, `claude -p --model haiku`, fresh `mktemp -d`, scratch `CLAUDE_CONFIG_DIR`, 2026-12-29)
 
-11 CLI starts in total, 4 of them with a prompt (B, P9, C, D). Every one had `timeout` and explicit `--tools` or `--allowedTools`,
+12 CLI starts in total, 5 of them with a prompt (B, P9, C, D, F1). Every one had `timeout` and explicit `--tools` or `--allowedTools`,
 and none had `--dangerously-skip-permissions`. Nothing was written under the real user config directory or `/etc`.
 
 | # | what | result | kind |
@@ -95,6 +111,7 @@ and none had `--dangerously-skip-permissions`. Nothing was written under the rea
 | B | launcher, no mod; hook exit 2 on Write, exit 0 otherwise | Read ran (negative control: the allowed call works); Write blocked (`PreToolUse:Write hook error`), no file | **shown** (acceptance) |
 | C | raw CLI, `onFailure: "block"` on `sleep` past `timeout`, on a missing program, on `exit 1`; `exit 1` without it | the first three blocked (`blocking because onFailure is "block"`); the last ran (Grep result returned) | **shown** |
 | D | launcher; hook raises on Write, prints plain text with exit 0 on Edit | both blocked by the wrapper, Read ran, files unchanged | **shown** |
+| F1 | after the review fixes (2026-12-30): launcher, hook exit 2 on Write, logging its own cwd | Read ran, Write blocked, no file; the hook's cwd was `/` and the event's `cwd` was the workdir | **shown** |
 | - | hooks.md exit-code table, timeouts, `onFailure`; settings.md / managed-settings.md file locations; agent-sdk typescript `reloadPlugins` answer shape | quoted above | **read only** |
 | - | the guard-loaded setup (managed settings, Team/Enterprise login), `allowManagedModsOnly`, the name of a managed settings source in `get_settings`, `--plugin-url`, a trusted folder, Windows/macOS paths, server-managed settings | the launcher refuses any settings source but its own, so these setups refuse rather than run | **untested** |
 
@@ -102,8 +119,8 @@ and none had `--dangerously-skip-permissions`. Nothing was written under the rea
 
 `hooks_off_env`, `plugin_dirs_env`, `workdir`, `cli_missing`, `hook_missing`, `program_in_workdir`, `plugin_in_workdir`,
 `plugin_not_allowed`, `plugin_error`, `mcp_server`, `settings_unreadable`, `settings_unparseable`, `hooks_off`,
-`settings_source`, `cli_version`, `control_unanswered`, `control_error`, `control_unexpected`, then after the prompt (racy
-tripwire, the run is killed) `init_missing`, `init_mismatch`, and `timeout` (exit 124).
+`settings_source`, `cli_version`, `control_unanswered`, `control_error`, `control_unexpected`, `config_in_workdir`, `usage`,
+`cli_io`, then after the prompt (racy tripwire, the run is killed) `init_missing`, `init_mismatch`, and `timeout` (exit 124).
 
 ## Extending to another CLI version
 
@@ -122,6 +139,11 @@ version in a reviewed change. There is deliberately no flag to accept an unprobe
   "Reviewed" is the operator's claim; the launcher only checks that the directory is outside the workdir.
 - The check is one point in time. A plugin written during the run (a mod hot-reloads its module, ANTHROPIC-FIRST.md mods
   row) is covered only by the gate's `harness_extensions` registry, and only for the names it lists.
+- Paths hidden inside a hook argument are not detected: an attached option value (`--config=/abs/workdir/x`, `-c/abs/x`) or
+  `sh -c` text that names an absolute workdir path is passed as is. A relative one now resolves against `/`, not the
+  workdir. Only whole arguments are checked: absolute ones by real path, relative ones against the workdir.
+- PATH filtering covers lookups through `PATH` only. A hook or tool that runs a program by absolute workdir path, or a
+  `#!` line naming one, is not caught.
 - The hook's error text, including the wrapper's command line with absolute paths, is shown to the model in the tool result.
 - Only `dontAsk` permission mode, one prompt per run, no resume.
 - Python 3.12.3 is the only interpreter version run here; the code is stdlib-only and written for 3.10-3.13.
