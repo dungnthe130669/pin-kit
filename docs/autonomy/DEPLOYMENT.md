@@ -113,6 +113,15 @@ start-up and show its errors; a deployment that fails it cannot be used, by desi
   no file `autonomy_policy.search_admits` refuses. It must not translate `decision["excludes"]` into tool globs. UNVERIFIED: no
   executor exists yet (AUT-11).
 
+## D7. Start gated Claude Code runs through the launcher
+
+- Start every gated run with `bin/kit-gated-run` (0.25.29, docs/autonomy/LAUNCHER.md). It refuses to start when a plugin or mod
+  could override the hook or the hook would not run (AUT-82 launch contract). It needs the kit installation, the CLI, the
+  interpreter and the hook program outside the workdir, and it refuses otherwise. That they are also unwritable by the agent
+  is D1/D2, which it does not check.
+- It does not make the gate's decisions (the hook it is given does; AUT-11) and does not protect against a same-uid agent.
+  The hook wrapper starts with `python -I`. That is not AUT-43, which is about the gate's own enforcement process.
+
 ## What a passing `deployment_check` does NOT mean
 
 It means the facts the gate can observe from its own process are acceptable. It does not prove the agent identity is true (D2), that
