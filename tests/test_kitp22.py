@@ -331,7 +331,7 @@ class F15StrictArgv(unittest.TestCase):
     TOOLS = sorted(os.listdir(BIN))
 
     def test_all_tools_are_specified(self):
-        self.assertEqual(len(self.TOOLS), 25)
+        self.assertEqual(len(self.TOOLS), 26)
         self.assertEqual(sorted(kit_argv.SPECS), self.TOOLS)
 
     def test_spec_matches_each_tools_usage_text(self):

@@ -21,7 +21,7 @@ elif ! "$PIP" install -q -e "$K" >"$V/pip.log" 2>&1; then
   "$PIP" install -q --no-build-isolation --no-deps -e "$K" >"$V/pip.log" 2>&1 || { cat "$V/pip.log"; exit 1; }
 fi
 B="$V/venv/bin"
-want="kit-audit kit-bench kit-bsh kit-calibrate kit-config kit-conformance kit-cost kit-eval kit-gate kit-gate-audit kit-hook-deny-tools kit-hook-secret-scan kit-hook-test kit-import kit-init kit-kpi kit-run kit-shadow kit-sim kit-tier-smoke kit-trace kit-trace-summary kit-validate-record kit-validate-report mock-agent"
+want="kit-audit kit-bench kit-bsh kit-calibrate kit-config kit-conformance kit-cost kit-eval kit-gate kit-gate-audit kit-gated-run kit-hook-deny-tools kit-hook-secret-scan kit-hook-test kit-import kit-init kit-kpi kit-run kit-shadow kit-sim kit-tier-smoke kit-trace kit-trace-summary kit-validate-record kit-validate-report mock-agent"
 n=0
 for t in $want; do
   [ -x "$B/$t" ] || { echo "MISSING console script: $t"; exit 1; }

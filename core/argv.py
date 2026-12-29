@@ -33,6 +33,8 @@ SPECS = {
     "kit-cost": _spec("--provider --model --trace --record --tokens --on --catalog", "--json --list --allow-partial"),
     "kit-eval": _spec("--config --tier --cases --only --out --suite --workdir-root", "--dry-run"),
     "kit-gate-audit": _spec("", "--json --strict"),
+    "kit-gated-run": _spec("--workdir --model --hook --prompt --prompt-file --tools --max-turns --timeout --hook-timeout --cli",
+                           multi="--plugin-dir"),
     "kit-gate": _spec("--config --org --team --project --tier --model --adapter --state-dir --suite --passed --total --out --finished", "--json"),
     "kit-hook-deny-tools": _spec("--config --exit-style --fail-mode"),
     "kit-hook-secret-scan": _spec("--mode --exit-style --fail-mode"),
