@@ -324,14 +324,22 @@ NUMERIC = {  # (tool, flag) generated cells: each needs a VALID control argv; va
     ("kit-sim", "--seed"): ["--out", "{tmp}/sim"], ("kit-sim", "--n"): ["--out", "{tmp}/sim"], ("kit-sim", "--days"): ["--out", "{tmp}/sim"],
     ("kit-trace-summary", "--stall-s"): ["{tmp}/t.jsonl"], ("kit-hook-test", "--timeout"): ["true", "{tmp}/f.jsonl"],
 }
+# kit-gated-run: `--cli` names a path that does not exist, so a valid control ends in `REFUSE [cli_missing]` (exit 3) before any
+# process starts: no real CLI and no model call. The tool is started through its `-I` shebang (BIN/tool), so it runs isolated
+# and reaches argument parsing (a `not_isolated` exit 3 would make the control pass vacuously: test_gated_run_cells_reach_parsing).
+_GATED = ["--workdir", "{tmp}", "--model", "m", "--hook", "true", "--prompt", "p", "--cli", "{tmp}/no-such-cli"]
+NUMERIC.update({("kit-gated-run", "--timeout"): _GATED, ("kit-gated-run", "--hook-timeout"): _GATED,
+                ("kit-gated-run", "--max-turns"): _GATED})
 # every OTHER valued flag of core.argv.SPECS must be classified here (new flag => this table fails until someone decides what it is)
 OTHER_KIND = {
     "path": "--state-dir --config --org --team --project --cwd --task-file --log-dir --out --records --traces --prices --cases --root --workdir-root --workdir "
             "--brief --transcript-dir --state-file --report-path --mapping --dir --importers-dir --sources --state --generic-mapping --reasons --catalog --trace "
-            "--record --calibration --scenario --template --upgrade --transcripts --extra-read-root --request",
+            "--record --calibration --scenario --template --upgrade --transcripts --extra-read-root --request --cli --prompt-file --plugin-dir",
     "enum": "--tier --sandbox --adapter --provider --model --profile --case --mode --exit-style --fail-mode --report --solver --only --suite --format --name --session-id "
             "--after --var --on --only --profiles --since --until",
     "json": "--est-tokens --tokens",
+    "list": "--tools",
+    "text": "--hook --prompt",
 }
 SPECIAL = {("kit-run", "--est-tokens"), ("kit-cost", "--tokens")}
 BAD = ["nan", "NaN", "inf", "-inf", "-1", "1e999", "0x10", "1_0", "", " 5", "+5", "1e", "١٢"]
@@ -399,6 +407,18 @@ class CliNumericCells(unittest.TestCase):
         bad = ["%s %s %r -> rc %s %s" % (c[0], c[1], c[2], rc, err[-90:].replace("\n", " ")) for c, (rc, err) in res if rc != 2 or "Traceback" in err]
         self.assertEqual(bad, [])
         self.assertGreater(len(cells), 250)
+
+    def test_gated_run_cells_reach_parsing(self):
+        """The kit-gated-run control must end in the launcher's cli_missing refusal (it parsed and validated the argv), never
+        in not_isolated (stopped before parsing) and never by starting a CLI."""
+        fixed = NUMERIC[("kit-gated-run", "--timeout")]
+        rc, err = self.run_cell(self.argv("kit-gated-run", fixed, "--timeout", "5"))
+        self.assertEqual(rc, 3, err)
+        self.assertIn("REFUSE [cli_missing]", err)
+        self.assertNotIn("not_isolated", err)
+        rc, err = self.run_cell(self.argv("kit-gated-run", fixed, "--timeout", "nan"))
+        self.assertEqual(rc, 2, err)
+        self.assertIn("usage error", err)
 
     def test_est_tokens_json_cells(self):
         base = [os.path.join(BIN, "kit-run"), "--state-dir", self.state, "start", "x", "--adapter", "claude-code", "--cwd", self.d, "--task-file", os.path.join(self.d, "t.jsonl")]

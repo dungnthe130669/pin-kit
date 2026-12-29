@@ -23,6 +23,7 @@ if _sys.argv[1:2] in (["--help"], ["-h"]) or not _sys.argv[1:]:
 import os, shlex, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
 from core import argv as _argv
+from core.safety import parse_int, parse_number
 _argv.enforce("kit-gated-run")
 from adapters import claude_code_launch as L
 
@@ -58,13 +59,15 @@ def main(a):
         prompt = o["--prompt"] if "--prompt" in o else open(o["--prompt-file"], encoding="utf-8").read()
         tools = [t for t in o.get("--tools", "Read").split(",") if t]
         hook = shlex.split(o["--hook"])
-        kw = dict(tools=tools, plugin_dirs=o["--plugin-dir"], max_turns=int(o.get("--max-turns", "10")),
-                  timeout=float(o.get("--timeout", "600")), hook_timeout=float(o.get("--hook-timeout", "60")),
+        kw = dict(tools=tools, plugin_dirs=o["--plugin-dir"],
+                  max_turns=parse_int(o.get("--max-turns", "10"), "--max-turns", positive=True, maximum=10 ** 6),
+                  timeout=parse_number(o.get("--timeout", "600"), "--timeout", positive=True, maximum=10 ** 7),
+                  hook_timeout=parse_number(o.get("--hook-timeout", "60"), "--hook-timeout", positive=True, maximum=3600),
                   claude=o.get("--cli", "claude"))
         if any(v.startswith("-") or not v.strip() or v != v.strip() for v in [o["--model"]] + tools):
             raise ValueError("a --model or --tools value starts with '-' or is blank (no pass-through flags)")
-        if not tools or kw["max_turns"] < 1 or kw["timeout"] <= 0 or not 0 < kw["hook_timeout"] <= 3600:
-            raise ValueError("bad limits or tool list")
+        if not tools:
+            raise ValueError("empty tool list")
     except (ValueError, OSError) as ex:
         print("usage error: %s (see --help)" % ex, file=sys.stderr)
         return 2

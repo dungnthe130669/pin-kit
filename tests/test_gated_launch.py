@@ -581,6 +581,31 @@ class Cli(unittest.TestCase):
             self.assertEqual(r.returncode, 2, (extra, r.stderr))
             self.assertIn("usage error", r.stderr)
 
+    def test_non_finite_numbers_are_usage_errors_not_tracebacks(self):
+        d = os.path.realpath(tempfile.mkdtemp(prefix="glc-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "wd"))
+        cli = os.path.join(d, "claude")
+        shutil.copy(FAKE, cli)
+        os.chmod(cli, 0o755)
+        with open(os.path.join(d, "scenario.json"), "w") as fh:
+            json.dump({}, fh)
+        base = [sys.executable, "-I", self.BIN, "--workdir", os.path.join(d, "wd"), "--model", "m", "--hook", "true",
+                "--prompt", "p", "--cli", cli]
+        for flag in ("--timeout", "--hook-timeout", "--max-turns"):
+            for v in ("nan", "inf", "-inf", "1e999", "0x10", "-1", "0"):
+                r = subprocess.run(base + [flag, v], capture_output=True, text=True, timeout=60, cwd=d)
+                self.assertEqual(r.returncode, 2, (flag, v, r.stderr[-300:]))
+                self.assertNotIn("Traceback", r.stderr, (flag, v))
+
+    def test_launch_refuses_non_finite_limits(self):
+        for kw in ({"timeout": float("nan")}, {"timeout": float("inf")}, {"hook_timeout": float("nan")}, {"hook_timeout": 0},
+                   {"max_turns": 0}, {"max_turns": True}):
+            err = io.StringIO()
+            rc = L.launch("p", "/nonexistent-wd", "m", ["true"], err=err, out=io.BytesIO(), environ={}, **kw)
+            self.assertEqual(rc, L.REFUSED, kw)
+            self.assertIn("REFUSE [usage]", err.getvalue(), kw)
+
     def test_help(self):
         r = subprocess.run([sys.executable, "-I", self.BIN, "--help"], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0)

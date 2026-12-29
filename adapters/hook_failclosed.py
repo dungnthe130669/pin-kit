@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""Fail-closed wrapper around an operator's PreToolUse hook program (AUT-82). Stdlib only, no kit imports: it is started
-as `python -I hook_failclosed.py --timeout N -- PROGRAM [ARG...]` by the gated-run launcher.
+"""Fail-closed wrapper around an operator's PreToolUse hook program (AUT-82). It is started as
+`python -I hook_failclosed.py --timeout N -- PROGRAM [ARG...]` by the gated-run launcher. Its only kit import is
+`core.safety.parse_number` (the repository's one numeric parser), found through the kit root next to this file and put on
+sys.path explicitly (under -I neither the script directory nor PYTHONPATH is there). The kit installation is the same one
+the launcher already requires outside the workdir; core.safety imports only the standard library. If the import fails, the
+call is blocked like any other wrapper error.
 
 Contract: the wrapped program reads the hook event on stdin. Exit 0 with empty stdout, or with one JSON object whose
 shape is checked below, lets the harness go on (the JSON is passed through). EVERYTHING else becomes exit 2 (the harness
@@ -24,7 +28,7 @@ DECISIONS = {"allow", "deny", "ask", "defer"}
 
 def _block(reason):
     try:
-        sys.stderr.write("gated hook blocked the call: %s\n" % reason[:500])
+        sys.stderr.write("gated hook blocked the call: %s\n" % reason[:500])  # trunc-ok: bounded reason shown to the model
         sys.stderr.flush()
     finally:
         os._exit(2)
@@ -71,9 +75,11 @@ def output_problem(out):
 def parse(argv):
     if len(argv) < 4 or argv[0] != "--timeout" or argv[2] != "--":
         raise ValueError("usage: hook_failclosed.py --timeout SECONDS -- PROGRAM [ARG...]")
-    t = float(argv[1])
-    if not 0 < t <= 3600:
-        raise ValueError("timeout out of range")
+    kit = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    if kit not in sys.path:
+        sys.path.insert(0, kit)
+    from core.safety import parse_number
+    t = parse_number(argv[1], "timeout", positive=True, maximum=3600)
     return t, argv[3:]
 
 

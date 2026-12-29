@@ -11,6 +11,7 @@ verdict. Only then is the prompt sent. The `system/init` event that follows is c
 run, but that second check is racy and is not the guarantee).
 """
 import json
+import math
 import os
 import select
 import shutil
@@ -93,6 +94,16 @@ def check_config_dir(env, workdir):
         raise Refusal("config_in_workdir", "the CLI's config directory (CLAUDE_CONFIG_DIR, else HOME) lies inside the workdir")
 
 
+def _finite_positive(v, cap):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 < v <= cap
+
+
+def check_limits(timeout, hook_timeout, max_turns):
+    if not (_finite_positive(timeout, 10 ** 7) and _finite_positive(hook_timeout, 3600)
+            and isinstance(max_turns, int) and not isinstance(max_turns, bool) and 0 < max_turns <= 10 ** 6):
+        raise Refusal("usage", "timeout, hook timeout or max turns is not a finite positive number in range")
+
+
 def check_values(model, tools):
     """No value the launcher puts on the command line may be read as a flag."""
     for v in [model] + list(tools):
@@ -161,7 +172,7 @@ def hook_settings(python, wrapper, hook_argv, hook_timeout):
     return {"disableAllHooks": False,
             "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{
                 "type": "command", "command": python, "args": ["-I", wrapper, "--timeout", str(hook_timeout), "--"] + hook_argv,
-                "timeout": int(hook_timeout) + 15, "onFailure": "block"}]}]}}
+                "timeout": math.ceil(hook_timeout) + 15, "onFailure": "block"}]}]}}
 
 
 def build_argv(claude, model, settings_path, tools, max_turns, plugin_dirs):
@@ -341,6 +352,7 @@ def launch(prompt, workdir, model, hook_argv, tools=("Read",), plugin_dirs=(), m
     err = err or sys.stderr
     proc = tmp = None
     try:
+        check_limits(timeout, hook_timeout, max_turns)
         check_environment(environ)
         if not os.path.isdir(workdir):
             raise Refusal("workdir", "workdir is not a directory")
@@ -381,8 +393,13 @@ def launch(prompt, workdir, model, hook_argv, tools=("Read",), plugin_dirs=(), m
         check_managed_files(managed_dir, wd)
         flag = hook_settings(python, wrapper, hook, hook_timeout)
         sp = os.path.join(tmp, "settings.json")
-        with open(sp, "w", encoding="utf-8") as fh:
-            json.dump(flag, fh)
+        fd = os.open(sp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)       # fresh name in the private directory
+        try:
+            data = json.dumps(flag).encode("utf-8")
+            while data:
+                data = data[os.write(fd, data):]
+        finally:
+            os.close(fd)
         argv = build_argv(exe, model, sp, list(tools), max_turns, sorted(allowed))
         start = time.monotonic()
         proc = _Proc(argv, env, wd)
