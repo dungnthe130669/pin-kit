@@ -51,7 +51,7 @@ planted through `PYTHONPATH` and the cwd (`shlex`, `sitecustomize`, `usercustomi
    are resolved against the filtered `PATH`, so a program found only in the workdir is `cli_missing`/`hook_missing`.
    Dropping rather than refusing: an activated in-project environment is common, and once its entries are dropped nothing
    resolves through them, so refusing would cost availability and gain nothing.
-4. **The hook is wrapped.** The settings file has one PreToolUse hook (`matcher "*"`, exec form):
+4. **The hook is wrapped.** The settings file (created with `O_EXCL`, mode 0600, in the launcher's private directory) has one PreToolUse hook (`matcher "*"`, exec form):
    `<python> -I adapters/hook_failclosed.py --timeout S -- <hook program, real path> <args>`, with `onFailure: "block"` and
    a harness timeout 15 s longer than the wrapper's. Exit 2 from the wrapper blocks the call. **The wrapper starts the hook
    with cwd `/`**, not the run's workdir, so no relative path the hook uses (a script name, `-m module`, a config file it
@@ -164,4 +164,5 @@ version in a reviewed change. There is deliberately no flag to accept an unprobe
   `#!` line naming one, is not caught.
 - The hook's error text, including the wrapper's command line with absolute paths, is shown to the model in the tool result.
 - Only `dontAsk` permission mode, one prompt per run, no resume.
-- Python 3.12.3 is the only interpreter version run here; the code is stdlib-only and written for 3.10-3.13.
+- Numbers (`--timeout`, `--hook-timeout`, `--max-turns`) go through the repository's one parser `core.safety.parse_number`. `nan`, `inf`, `1e999`, `0x10`, `-1` and `0` are usage errors (exit 2); `launch()` refuses non-finite or out-of-range limits itself (`usage`). The hook wrapper's only kit import is the same parser, from the kit root next to it (it runs under `-I`); a failed import blocks the call.
+- The test suite ran on Python 3.10, 3.12 and 3.13. Live runs used 3.12.3. The code is stdlib-only.
