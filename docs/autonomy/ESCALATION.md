@@ -113,10 +113,13 @@ shadow-mode data in B9. Removed in B0: `confidence_below_threshold` (dead: irrev
 ## Capability registry and stop-list as data (B1, `core/data/capabilities.json`)
 
 Capabilities `{id, reversible, outward, data_scopes, deny_class}`; tool classes list capabilities; lexical `arg_rules` add some
-when an argument matches; `arg_keys` lists the accepted argument names (anything else parks); `confine` names the path arguments
+when an argument matches; `url_rules` (since 0.25.30, D-161; on `web_fetch`) add `network_internal` unless each named URL argument is a public
+http(s) URL read one way (`autonomy_policy.url_public`: lexical, no DNS, no redirects; docs/KNOWN-LIMITATIONS.md #17); the `internal` class
+(`session_internal`, every shipped profile) holds twelve harness-internal session tools; `arg_keys` lists the accepted argument names (anything else parks); `confine` names the path arguments
 that `autonomy_policy.confine` resolves (realpath) and checks against the `confinement` block: read/write roots (outside the read
 roots -> `read_outside_roots`, not granted by default -> deny; outside the write roots -> `write_outside_workdir`), write-protected
-resources (kit enforcement code/schemas/policy, decision log, checkpoint store, agent hook config, workdir policy files, `.git/` ->
+resources (kit enforcement code/schemas/policy, decision log, checkpoint store, agent hook config, workdir policy files, `.git/`,
+harness load places, files editors and developer tools run on their own (`auto_run_files`, 0.25.30) ->
 `permission_edit`) and credentials by resolved path **and content** (`credentials`). A search authorizes every file under its path
 (B0B-DECISIONS.md D7). `aliases` map concrete tool names (v1: Claude Code's) to tool classes. A class marked `unbounded` (raw
 shell, raw network) holds **every** capability, so it always hits the stop-list (`deny.unbounded`). An unknown tool name has no

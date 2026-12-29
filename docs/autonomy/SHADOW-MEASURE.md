@@ -92,7 +92,7 @@ a fresh temp log/anchor per (session, profile). Never a real log, never a real a
 
 | Profile | Capabilities granted | Who would get it |
 |---|---|---|
-| `read` | `read_workdir`, `search_workdir` | verifier / reviewer (ROLES.md I10: read-only) |
+| `read` | `read_workdir`, `search_workdir`, `session_internal` (0.25.30) | verifier / reviewer (ROLES.md I10: read-only) |
 | `code` | `read` + `write_workdir` | executor of a coding step in its own worktree |
 | `po` | `code` + `network_read` + `dispatch` | a coordinating agent: researches the web, dispatches subagents, edits its worktree |
 | `all` | every capability in the registry | **diagnostic only, not a grant**: removes the grant barrier so the reasons it masks (`unbindable_action`, each `rule.*`) become visible |

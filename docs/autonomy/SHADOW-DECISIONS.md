@@ -23,7 +23,8 @@ ADVISOR-REVIEW.md section 6, BACKLOG.md (AUT-13, AUT-18, AUT-29), `core/autonomy
 | `Bash{command:"cd x && git status",description}` | outside_grant | outside_grant | outside_grant | unbindable_action |
 | `NotebookEdit{cell_id,edit_mode,new_source,notebook_path}` | outside_grant | within_policy | within_policy | within_policy |
 | `Agent{description,prompt,run_in_background,subagent_type}` | outside_grant | outside_grant | within_policy | within_policy |
-| `TodoWrite{...}`, `mcp__srv__tool{...}` | no_capability | no_capability | no_capability | no_capability |
+| `TodoWrite{...}` (0.25.30: `internal`) | within_policy | within_policy | within_policy | within_policy |
+| `mcp__srv__tool{...}` | no_capability | no_capability | no_capability | no_capability |
 | `Read{file_path:"~/x"}`, `Read{file_path, bogus}` | gate_error | gate_error | gate_error | gate_error |
 
 Two consequences shaped the design:
@@ -34,6 +35,9 @@ Two consequences shaped the design:
   `outside_grant` masks.
 - **Harness-internal tools have no alias** (`TodoWrite`, `Skill`, `ToolSearch` and similar are not in `aliases`), so they are
   `no_capability`. Their share is a registry-coverage number the replay must report on its own, not fold into "denied work".
+  Since 0.25.30 (D-161) twelve of them (`TodoWrite`, `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`, `ToolSearch`, `WaitForMcpServers`,
+  `ReportFindings`, `EnterPlanMode`, `SubagentHandback`, `ListAgents`, `CronList`) alias to the `internal` class (`session_internal`,
+  granted to every profile); every other unaliased name (`Skill`, `Monitor`, `Workflow`, `SendMessage`, ...) is a deliberate denial.
 
 ## S1. Collection: offline replay (A) or a live log-only hook (B)?
 
