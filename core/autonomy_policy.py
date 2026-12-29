@@ -519,13 +519,13 @@ def _ip_global(a):
 def url_public(url, schemes=URL_SCHEMES, refused_names=()):
     """D-161 (RG-4): True only when `url` is a string the gate reads ONE way, as an http(s) URL whose host is a public DNS name or a
     globally routable IP literal. Pure and lexical: no DNS lookup (a public name may still resolve to an internal address), redirects
-    are not seen. False (refused) for: another or no scheme; userinfo; a backslash, space, control or non-ASCII character anywhere; a
+    are not seen. False (refused) for: another or no scheme; userinfo; a backslash, space or non-printable character anywhere, a non-ASCII authority; a
     percent-encoded or bracketed-but-invalid host; an empty or out-of-range port; a host urllib.parse reads differently; an IPv4 literal
     that is not canonical dotted decimal (the decimal, octal, hex and short forms inet_aton accepts are refused whatever they name); a
     non-global address (loopback, private, link-local, unspecified, multicast, shared/CGNAT, reserved, documentation, IPv4 embedded in
     IPv6); a single-label name; a name in `refused_names` or under one."""
     from urllib.parse import urlsplit
-    if not (isinstance(url, str) and 0 < len(url) <= URL_MAX) or any(not ("!" <= ch <= "~") for ch in url) or "\\" in url:
+    if not (isinstance(url, str) and 0 < len(url) <= URL_MAX) or any(ch.isspace() or not ch.isprintable() for ch in url) or "\\" in url:
         return False
     m = _URL_SHAPE.match(url)
     if not m or m.group(1).lower() not in schemes:

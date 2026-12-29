@@ -30,6 +30,7 @@ REFUSED_URLS = (
     # schemes other than http/https, or none
     "file:///etc/passwd", "FILE:///etc/hosts", "ftp://files.example.com/x", "gopher://example.com/", "data:text/plain,x", "javascript:alert(1)",
     "ws://example.com/", "example.com/path", "//example.com/x", "", "http:example.com", "http:/example.com", "http:///x",
+    "http://localhost.localdomain/", "https://example.com/a\u3000b", "https://example.com/a\u200bb", "https://ex\u00e4mple.com/",
     # loopback, private, link-local, unspecified, multicast, CGNAT, reserved; every spelling
     "http://127.0.0.1:8080/admin/delete?id=1", "http://127.1/", "http://127.0.1/", "http://0x7f.1/", "http://0x7F000001/", "http://2130706433/",
     "http://0177.0.0.1/", "http://017700000001/", "http://127.0.0.1./", "http://127.000.000.001/", "http://0x7f.0x0.0x0.0x1/",
@@ -58,7 +59,8 @@ REFUSED_URLS = (
 PUBLIC_URLS = ("https://example.com", "http://example.com/path?q=1#frag", "https://EXAMPLE.com:8443/x", "HTTPS://docs.example.org/a/b.html",
                "https://collector.example/c?d=bnBtX3Rva2VuXzEyMzQ1Njc4OTA", "http://8.8.8.8/", "https://1.1.1.1/dns-query",
                "https://[2606:4700:4700::1111]/", "https://xn--mnchen-3ya.de/", "https://example.com./", "https://a.b.c.example.net/%7Euser/",
-               "https://example.com/search?q=%2F%20x&y=@z", "https://sub-domain.example.co.uk:443/")
+               "https://example.com/search?q=%2F%20x&y=@z", "https://sub-domain.example.co.uk:443/",
+               "https://vi.wikipedia.org/wiki/H\u00e0_N\u1ed9i", "https://example.com/t\u00ecm?q=n\u1ed9i")
 
 
 class InternalUrls(_Gate):

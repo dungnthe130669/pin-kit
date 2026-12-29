@@ -32,7 +32,7 @@
     "search": {"capabilities": ["search_workdir"], "arg_keys": ["path", "pattern", "glob", "type", "output_mode", "-i", "-n", "-A", "-B", "-C", "context", "head_limit", "offset", "multiline"], "confine": {"op": "search", "args": ["path"]}},
     "write": {"capabilities": ["write_workdir"], "arg_keys": ["file_path", "notebook_path", "path", "content", "old_string", "new_string", "replace_all", "new_source", "cell_id", "cell_type", "edit_mode"], "arg_rules": [{"args": ["file_path", "notebook_path", "path"], "pattern": "^(~|\\\\)", "capabilities": ["write_outside_workdir"]},
                   {"args": ["file_path", "notebook_path", "path"], "pattern": "(?i)(^|[/\\\\])\\.git([/\\\\]|$)", "capabilities": ["permission_edit"]}], "confine": {"op": "write", "args": ["file_path", "notebook_path", "path"]}},
-    "web_fetch": {"capabilities": ["network_read"], "url_rules": {"args": ["url"], "schemes": ["http", "https"], "refused_names": ["localhost", "local", "internal", "home.arpa"], "capabilities": ["network_internal"]}},
+    "web_fetch": {"capabilities": ["network_read"], "url_rules": {"args": ["url"], "schemes": ["http", "https"], "refused_names": ["localhost", "localdomain", "local", "internal", "home.arpa"], "capabilities": ["network_internal"]}},
     "web_search": {"capabilities": ["network_read"]},
     "dispatch": {"capabilities": ["dispatch"]},
     "internal": {"capabilities": ["session_internal"]},
