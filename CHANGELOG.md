@@ -2,6 +2,15 @@
 
 > `<private-sha>` / `<private-ci-run>` mark a commit / CI run of the project's private history (not reproducible here).
 
+## 0.25.35
+Autonomy layer: registered roles, per-step grants and a claude-code subagent materializer (plan step B6). **New modules; no gate change; no registry change (`policy_revision` unchanged).**
+- **Four registered roles** (`researcher`, `writer`, `verifier`, `planner`) are data in `core/data/roles.json`. All four load or none: an invalid, composed, repeated, missing or extra record, a duplicate JSON key, or a role reaching a capability outside its allowlist refuses the file.
+- **Per-step grants** (`core/autonomy_roles.py`): `issue_grant(step, registry)` returns the step's capability list only when it is within the role's tool classes and the step's `role_digest` matches the registered record; otherwise the empty set. A step fills only `purpose` and `inputs_required`, and cannot widen either.
+- **Orchestrator** holds `read_workdir` and `dispatch` (`orchestrator_grant`); **verifier and planner** are read-only.
+- **Materializer** (`adapters/claude_code_agents.py`): a role record -> subagent markdown in a directory the caller names. It never overwrites, follows no symlink, and refuses `.claude` configuration directories unless the caller opts in.
+- **Not enforced:** a generated definition is not a permission boundary, nothing runs the gate as a hook yet, and nothing checks that a step was approved (docs/autonomy/B6-DECISIONS.md D8).
+- **Tests:** `tests/test_b6_roles.py`, written first; before the change the module failed to import, so none of its tests could run.
+
 ## 0.25.34
 Autonomy gate: parked questions and answers survive a restart, and one approval is spent once across processes (except a content-bound `credentials` read, see below). **New opt-in gate mode (`state=PERSISTED`); no registry change (`policy_revision` unchanged).**
 - **Persisted gate state** is the replay of the goal's verified decision log, read and appended under the per-goal lock (docs/autonomy/B5-DECISIONS.md). A caller that passes its own mapping behaves as before.

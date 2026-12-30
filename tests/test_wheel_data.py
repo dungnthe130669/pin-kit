@@ -31,6 +31,9 @@ for n in names:
 from core import bsh_seccomp
 assert os.path.abspath(bsh_seccomp.TABLE_PATH) == os.path.join(root, "core", "data", "seccomp_x86_64.json"), bsh_seccomp.TABLE_PATH
 bsh_seccomp.classify()
+from core import autonomy_roles as ar
+assert os.path.abspath(ar.ROLES_PATH) == os.path.join(root, "core", "data", "roles.json"), ar.ROLES_PATH
+assert set(ar.load_roles(reg)) == set(ar.REQUIRED_ROLES)
 print(json.dumps({"revision": pol.revision(reg), "registry": pol.REGISTRY_PATH, "schemas": names, "seccomp_rev": bsh_seccomp.seccomp_rev(),
                   "seccomp_program": bsh_seccomp.program_sha256()}))
 '''

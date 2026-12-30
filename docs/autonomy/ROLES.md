@@ -14,7 +14,7 @@ A role is data, validated by `schemas/autonomy/role.schema.json`. Fields:
 | `forbidden_actions` | At least one capability id from the registry that the role's tools cannot reach (a forbidden entry its own tools could exercise is unenforceable and rejected). Redundant under default-deny; kept as belt and braces |
 | `composed_from` | `null` exactly when `origin == registered`; for composed roles `{template, parent_role, evidence_ids}` |
 
-## Starter registry (illustrative, not yet shipped)
+## Starter registry (shipped in 0.25.35: `core/data/roles.json`, B6-DECISIONS.md)
 
 `researcher` (read/search, gathers missing evidence), `writer` (drafts documents/code from evidence), `verifier` (checks output vs
 success evidence, read-only), `planner` (read-only, outputs plan). Templates: the same four, with blanks for purpose/inputs.

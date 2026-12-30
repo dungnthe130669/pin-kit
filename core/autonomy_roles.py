@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""B6 (AUT-10): registered roles and per-step grants (docs/autonomy/B6-DECISIONS.md).
+
+Roles are data (core/data/roles.json). A plan step names one role, fills its two slots (purpose, inputs) and asks for a grant no
+wider than the role's tool classes. The grant is what the caller hands to the gate for that step; anything invalid, unknown or
+unreadable yields the empty grant. Nothing here runs a tool or calls the gate, and nothing here checks that a step was approved."""
+import copy, hashlib, json, os, re
+
+from core import autonomy_check as ac, autonomy_policy as pol
+
+ROLES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "roles.json")
+REQUIRED_ROLES = ("researcher", "writer", "verifier", "planner")
+READ_ONLY_ROLES = ("verifier", "planner")
+# Allowlists, not denylists: a capability added to the registry under any name is outside them until someone adds it here.
+READ_ONLY_CAPS = frozenset({"read_workdir", "search_workdir", "read_outside_roots", "credentials", "session_internal"})
+ROLE_CAPS = READ_ONLY_CAPS | {"write_workdir", "write_outside_workdir", "permission_edit", "network_read", "network_internal"}
+ORCHESTRATOR_TOOLS = ("read", "dispatch")
+MAX_TURNS = 200
+SLOTS = frozenset({"purpose", "inputs_required"})
+STEP_KEYS = frozenset({"step_id", "role_id", "role_digest", "grant", "slots", "budget"})
+STEP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def _unique_keys(pairs):
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("roles: duplicate JSON key")
+    return out
+
+
+def load_roles(reg, path=ROLES_PATH):
+    """-> {role_id: record}. All four or nothing: raises ValueError/OSError on any defect."""
+    if pol.registry_errors(reg):
+        raise ValueError("roles: invalid capability registry")
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(f, object_pairs_hook=_unique_keys)
+    if not (isinstance(doc, dict) and set(doc) == {"version", "roles"} and type(doc["version"]) is int and doc["version"] == 1
+            and isinstance(doc["roles"], list)):
+        raise ValueError("roles: unexpected file shape")
+    out = {}
+    for r in doc["roles"]:
+        if ac.role_errors(r, reg) or r["origin"] != "registered" or r["role_id"] in out:
+            raise ValueError("roles: invalid, composed or repeated role record")
+        allowed = READ_ONLY_CAPS if r["role_id"] in READ_ONLY_ROLES else ROLE_CAPS
+        if not pol.caps_of_tools(r["tools_allowed"], reg) <= allowed:
+            raise ValueError("roles: %s reaches a capability its kind of role may not hold" % r["role_id"])
+        out[r["role_id"]] = r
+    if set(out) != set(REQUIRED_ROLES):
+        raise ValueError("roles: the registered set must be exactly %s" % ", ".join(REQUIRED_ROLES))
+    return out
+
+
+def role_digest(role):
+    return hashlib.sha256(pol.canonical(role).encode()).hexdigest()
+
+
+def fill(template, slots, reg):
+    """The template with its slots filled -> a new record, never wider than the template; ValueError otherwise. A required input
+    stays required, and a freshness bound may only get tighter."""
+    if not (isinstance(slots, dict) and set(slots) <= SLOTS):
+        raise ValueError("slots: only purpose and inputs_required can be filled")
+    out = copy.deepcopy(template)
+    out.update(copy.deepcopy(slots))
+    if ac.role_errors(out, reg) or not ac.role_within(out, template, reg):
+        raise ValueError("slots: the filled role is invalid or wider than the registered one")
+    inputs = {i["kind"]: i for i in out["inputs_required"]}
+    if len(inputs) != len(out["inputs_required"]):
+        raise ValueError("slots: repeated input kind")
+    for t in template["inputs_required"]:
+        got = inputs.get(t["kind"])
+        if not t["optional"] and (got is None or got["optional"]):
+            raise ValueError("slots: a required input was dropped or made optional")
+        if got is not None and "max_age_days" in t and not ("max_age_days" in got and got["max_age_days"] <= t["max_age_days"]):
+            raise ValueError("slots: a freshness bound was dropped or loosened")
+    return out
+
+
+def step_errors(step, reg, roles):
+    """[] iff the step record may be issued its grant. `roles` comes from load_roles."""
+    if not (isinstance(step, dict) and STEP_KEYS - {"slots"} <= set(step) <= STEP_KEYS):
+        return ["step: missing or unknown keys"]
+    if not (isinstance(step["step_id"], str) and STEP_ID.fullmatch(step["step_id"])):
+        return ["step: bad step_id"]
+    role = roles.get(step["role_id"]) if isinstance(step["role_id"], str) else None
+    if role is None:
+        return ["step: unknown role"]
+    if step["role_digest"] != role_digest(role):
+        return ["step: the role record is not the one this step was written against"]
+    grant = step["grant"]
+    if not (isinstance(grant, list) and all(isinstance(c, str) for c in grant) and len(set(grant)) == len(grant)):
+        return ["step: grant must be a list of distinct capability ids"]
+    known = {c["id"] for c in reg["capabilities"]}
+    if not set(grant) <= known & pol.caps_of_tools(role["tools_allowed"], reg):
+        return ["step: grant exceeds the role's tool classes"]
+    budget = step["budget"]
+    if not (isinstance(budget, dict) and set(budget) == {"max_turns"} and type(budget["max_turns"]) is int
+            and 1 <= budget["max_turns"] <= MAX_TURNS):
+        return ["step: budget must be {max_turns: 1..%d}" % MAX_TURNS]
+    try:
+        fill(role, step.get("slots", {}), reg)
+    except ValueError as e:
+        return [str(e)]
+    return []
+
+
+def issue_grant(step, reg, roles_path=ROLES_PATH):
+    """The capability set for ONE plan step, to pass as `grants` to the gate for that step only. Empty on any defect."""
+    try:
+        if step_errors(step, reg, load_roles(reg, roles_path)):
+            return frozenset()
+        return frozenset(step["grant"])
+    except Exception:          # fail closed: whatever cannot be checked is not granted
+        return frozenset()
+
+
+def orchestrator_grant(reg):
+    """What the orchestrator holds: the capabilities of `read` and `dispatch` without argument rules (so no read outside the
+    work directory and no credential read). Empty if the registry makes either one reach anything more than reading."""
+    try:
+        if pol.registry_errors(reg) or not pol.caps_of_tools(ORCHESTRATOR_TOOLS, reg) <= READ_ONLY_CAPS | {"dispatch"}:
+            return frozenset()
+        return frozenset(c for n in ORCHESTRATOR_TOOLS for c in reg["tools"][reg["aliases"].get(n, n)]["capabilities"])
+    except Exception:
+        return frozenset()

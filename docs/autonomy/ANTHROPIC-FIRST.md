@@ -53,7 +53,8 @@ Everything below is the only place a second provider plugs in; the gate, codes, 
 2. **Tool-call boundary adapter**: maps the provider's pre-tool hook input to `{goal_id, tool, args}` and the gate's outcome to the
    provider's deny/allow signal (claude-code: exit 2 / `permissionDecision`).
 3. **Tier map**: `low | mid | high` -> provider model ids (exists today as adapter `tier_models`).
-4. **Role materializer**: role record -> the provider's agent definition (claude-code: subagent markdown).
+4. **Role materializer**: role record -> the provider's agent definition (claude-code: subagent markdown). Built for claude-code in
+   0.25.35 (`adapters/claude_code_agents.py`); the definition is not a boundary (B6-DECISIONS.md D8).
 5. **Headless runner + usage/cost parser**: run a step, read its result, session id and token usage into the run record (exists
    as `kit-run` adapters).
 6. **Verifier vendor** (B11): the verifier runs on a different vendor than the executor where one is available.

@@ -1,0 +1,203 @@
+{
+  "version": 1,
+  "roles": [
+    {
+      "role_id": "researcher",
+      "version": 1,
+      "origin": "registered",
+      "purpose": "Gather the evidence a goal still lacks and record each item with its provenance.",
+      "inputs_required": [
+        {
+          "kind": "goal",
+          "optional": false
+        },
+        {
+          "kind": "source_code",
+          "optional": true,
+          "max_age_days": 30
+        },
+        {
+          "kind": "design_doc",
+          "optional": true
+        }
+      ],
+      "tools_allowed": [
+        "read",
+        "list",
+        "search",
+        "web_fetch",
+        "web_search",
+        "internal"
+      ],
+      "tier_policy": {
+        "default_tier": "low",
+        "max_tier": "mid"
+      },
+      "success_evidence": [
+        {
+          "kind": "evidence_set",
+          "description": "Every item names where it was found and when."
+        }
+      ],
+      "output_contract": {
+        "format": "json",
+        "citations_required": true
+      },
+      "forbidden_actions": [
+        "write_workdir",
+        "write_outside_workdir",
+        "network_post",
+        "dispatch"
+      ],
+      "composed_from": null
+    },
+    {
+      "role_id": "writer",
+      "version": 1,
+      "origin": "registered",
+      "purpose": "Draft the document or code change a plan step asks for, from cited evidence.",
+      "inputs_required": [
+        {
+          "kind": "goal",
+          "optional": false
+        },
+        {
+          "kind": "plan_step",
+          "optional": false
+        },
+        {
+          "kind": "source_code",
+          "optional": true
+        },
+        {
+          "kind": "design_doc",
+          "optional": true
+        }
+      ],
+      "tools_allowed": [
+        "read",
+        "list",
+        "search",
+        "write",
+        "internal"
+      ],
+      "tier_policy": {
+        "default_tier": "mid",
+        "max_tier": "high"
+      },
+      "success_evidence": [
+        {
+          "kind": "patch",
+          "description": "A change limited to the plan step, with the evidence it rests on."
+        }
+      ],
+      "output_contract": {
+        "format": "patch",
+        "citations_required": true
+      },
+      "forbidden_actions": [
+        "network_read",
+        "network_post",
+        "dispatch",
+        "real_money"
+      ],
+      "composed_from": null
+    },
+    {
+      "role_id": "verifier",
+      "version": 1,
+      "origin": "registered",
+      "purpose": "Check an output against its success evidence without changing anything.",
+      "inputs_required": [
+        {
+          "kind": "goal",
+          "optional": false
+        },
+        {
+          "kind": "candidate_output",
+          "optional": false
+        },
+        {
+          "kind": "source_code",
+          "optional": true
+        }
+      ],
+      "tools_allowed": [
+        "read",
+        "list",
+        "search",
+        "internal"
+      ],
+      "tier_policy": {
+        "default_tier": "mid",
+        "max_tier": "high"
+      },
+      "success_evidence": [
+        {
+          "kind": "verdict",
+          "description": "A pass or fail verdict for each criterion, with the evidence checked."
+        }
+      ],
+      "output_contract": {
+        "format": "json",
+        "citations_required": true
+      },
+      "forbidden_actions": [
+        "write_workdir",
+        "write_outside_workdir",
+        "permission_edit",
+        "network_post",
+        "dispatch"
+      ],
+      "composed_from": null
+    },
+    {
+      "role_id": "planner",
+      "version": 1,
+      "origin": "registered",
+      "purpose": "Turn a goal and its evidence into plan steps, each naming a registered role and its grant.",
+      "inputs_required": [
+        {
+          "kind": "goal",
+          "optional": false
+        },
+        {
+          "kind": "source_code",
+          "optional": true
+        },
+        {
+          "kind": "design_doc",
+          "optional": true
+        }
+      ],
+      "tools_allowed": [
+        "read",
+        "list",
+        "search",
+        "internal"
+      ],
+      "tier_policy": {
+        "default_tier": "mid",
+        "max_tier": "high"
+      },
+      "success_evidence": [
+        {
+          "kind": "plan",
+          "description": "Each step names a registered role, its grant and the evidence that will show it done."
+        }
+      ],
+      "output_contract": {
+        "format": "json",
+        "citations_required": true
+      },
+      "forbidden_actions": [
+        "write_workdir",
+        "write_outside_workdir",
+        "permission_edit",
+        "network_post",
+        "dispatch"
+      ],
+      "composed_from": null
+    }
+  ]
+}
