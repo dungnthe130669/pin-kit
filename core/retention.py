@@ -150,7 +150,12 @@ def _remove_one(root, name, prune_records, generation=_ANY, stamp=None):
             return False, "already gone"
         except OSError:
             return False, "run lock held (in use)"
-        with lk:
+        try:
+            clk = rl.lock_run(p, path=p.cancel_lock)        # a cancel() publishing its marker must not recreate a removed run
+        except OSError:
+            lk.close()
+            return False, "cancel lock unavailable"
+        with lk, clk:
             st = rl.read_json(p.state)
             if not st:
                 return False, "no state"

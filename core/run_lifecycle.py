@@ -331,45 +331,56 @@ def token_pids(token, since=None):
 
 
 def kill_token(token, grace=KILL_GRACE_S, since=None, expect=(), deadline=None):
-    """SIGTERM then SIGKILL every process carrying the launch token; the token is re-verified from /proc right before each signal.
-    Waits (up to the phase's grace) while anything is found OR indeterminate, signalling pids that resolve to found meanwhile. An
-    indeterminate pid is signalled only if it is a recorded identity in `expect` ({"pid","ticks"}: same pid AND start ticks) or
-    was already signalled here as found. `deadline` (a now() value: the caller's own timeout) only cuts short the waiting on
-    pids that are neither found nor such an identity; it never shortens the kill of a proven one.
-    -> the final TokenScan (callers keep the run unsettled while it still has indeterminate entries)."""
+    """SIGTERM then SIGKILL every process carrying the launch token; a pid is signalled only if the token is re-verified from /proc
+    right before the signal, or if it is a proven identity (same pid AND start ticks): a recorded one in `expect` ({"pid","ticks"})
+    or one already verified here. Waits (up to the phase's grace) while anything is found OR indeterminate, signalling pids that
+    resolve to found meanwhile. `found` of the result also keeps every process that was proven here (by any scan, or recorded in
+    `expect`) and is still running: a later check that cannot confirm it, or rules it out, does not make it gone. `deadline` (a
+    now() value: the caller's own timeout) only cuts short the waiting when no proven identity to signal is left; it never
+    shortens the kill of a proven one.
+    -> the final TokenScan (callers keep the run unfinalized while it still has found or indeterminate entries)."""
     needle = b"\0" + LAUNCH_ENV.encode() + b"=" + token.encode() + b"\0" if isinstance(token, str) else b""
-    ids = {(e.get("pid"), e.get("ticks")) for e in expect or () if e}
-    sc = scan_token(token, since)
+    ids = {(e.get("pid"), e.get("ticks")) for e in expect or () if e}     # signallable: recorded or verified right before a signal
+    proven = set(ids)                                                     # held: those plus whatever any scan reported as found
+
+    def alive(identities):
+        return sorted({pid for pid, ticks in identities if is_alive({"pid": pid, "ticks": ticks})})
+
+    def look():
+        sc = scan_token(token, since)
+        proven.update((pid, proc_ticks(pid)) for pid in sc.found)
+        found = sorted(set(sc.found) | set(alive(proven)))
+        return TokenScan(found, [e for e in sc.indeterminate if e["pid"] not in found])
+
+    sc = look()
     for sig, wait_s in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
         if not sc.found and not sc.indeterminate:
             return sc
         hit, end = set(), now() + wait_s
         while True:
-            if deadline is not None and now() >= deadline and not sc.found and not any((e["pid"], e["ticks"]) in ids for e in sc.indeterminate):
-                return sc
-            for pid in sc.found:
+            for pid in sc.found + [e["pid"] for e in sc.indeterminate]:
+                if pid in hit:
+                    continue
                 ticks = proc_ticks(pid)                       # taken BEFORE the proof, so the identity remembered is the proven one
-                if pid not in hit and _classify(str(pid), needle, since) == FOUND:
-                    hit.add(pid)
+                if not ((pid, ticks) in ids and is_alive({"pid": pid, "ticks": ticks})):
+                    if pid not in sc.found or _classify(str(pid), needle, since) != FOUND:
+                        continue
                     ids.add((pid, ticks))                     # proven once: stays signallable if it reads empty later
-                    try:
-                        os.kill(pid, sig)
-                    except OSError:
-                        pass
-            for e in sc.indeterminate:
-                if e["pid"] not in hit and (e["pid"], e["ticks"]) in ids and is_alive(e):
-                    hit.add(e["pid"])
-                    try:
-                        os.kill(e["pid"], sig)
-                    except OSError:
-                        pass
+                    proven.add((pid, ticks))
+                hit.add(pid)
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+            if deadline is not None and now() >= deadline and not alive(ids):
+                return sc
             if now() >= end:
                 break
             time.sleep(0.05)
-            sc = scan_token(token, since)
+            sc = look()
             if not sc.found and not sc.indeterminate:
                 return sc
-    return sc
+    return look()
 
 
 def bad_name_msg(name):
@@ -381,21 +392,22 @@ class RunGone(OSError):
     """The run directory vanished (GC/removal) while a lock on it was being acquired."""
 
 
-def lock_run(p, blocking=True, retries=64):
-    """Acquire the per-run lock and PROVE the locked inode is the one currently at p.lock (protocol, docs/LIFECYCLE.md): after flock
-    succeeds, os.fstat(fd) must equal os.stat(path) (dev, ino); otherwise GC/name-reuse replaced the file between open and flock,
+def lock_run(p, blocking=True, retries=64, path=None):
+    """Acquire the per-run lock (or, with `path`, another lock file of the run: p.cancel_lock) and PROVE the locked inode is the one
+    currently at that path (protocol, docs/LIFECYCLE.md): after flock succeeds, os.fstat(fd) must equal os.stat(path) (dev, ino); otherwise GC/name-reuse replaced the file between open and flock,
     so close and retry against the new incarnation. -> open file holding the lock (caller closes). Raises RunGone if the directory
     is gone, BlockingIOError (non-blocking) if held, OSError after `retries` mismatches (never proceeds on a stale inode)."""
+    path = path or p.lock
     for _ in range(retries):
         try:
-            lk = open(p.lock, "a")
+            lk = open(path, "a")
         except FileNotFoundError:
             raise RunGone(p.name)
         try:
             fcntl.flock(lk, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
             a = os.fstat(lk.fileno())
             try:
-                b = os.stat(p.lock)
+                b = os.stat(path)
             except FileNotFoundError:
                 lk.close()
                 continue
@@ -433,6 +445,7 @@ class Paths:
         self.state = os.path.join(self.dir, "state.json")
         self.brief = os.path.join(self.dir, "brief.txt")
         self.cancel = os.path.join(self.dir, "cancel")
+        self.cancel_lock = os.path.join(self.dir, "cancel.lock")
         self.trace = os.path.join(self.dir, "trace.json")
         self.report = os.path.join(self.dir, "report.json")
         self.config = os.path.join(self.dir, "config.resolved.json")
@@ -1211,8 +1224,10 @@ def _await_registration(p, limit=5.0):
         time.sleep(0.02)
 
 
-def send(root, name, followup, cfg, timeout_s=None, est_tokens=None):
-    """Follow-up round in the SAME session (adapter resume). Same cwd is required and reused. Returns (exit_code, state)."""
+def send(root, name, followup, cfg, timeout_s=None, est_tokens=None, automatic=False):
+    """Follow-up round in the SAME session (adapter resume). Same cwd is required and reused. Returns (exit_code, state).
+    An explicit send clears an earlier cancel marker; an `automatic` one (recover --restart) is refused while there is one. The
+    check or removal and the transition to `queued` happen under the run's cancel lock, which cancel() holds to publish its marker."""
     nested_guard(cfg, root, name, "send")
     p = Paths(root, name)
     if not os.path.isdir(p.dir):
@@ -1241,15 +1256,18 @@ def send(root, name, followup, cfg, timeout_s=None, est_tokens=None):
             kit_audit.safe_append(root, "denial", name, {"codes": [c for c, _ in den], "adapter": st["adapter"], "tier": st.get("tier"),
                                                          "model": st["model"], "round": st["rounds"] + 1})
             raise LifecycleError("send denied by policy: " + "; ".join(r for _, r in den), EXIT_DENIED)
-        write_json_atomic(os.path.join(p.dir, "task.json"), {"task": followup})
-        if os.path.exists(p.cancel):
-            os.unlink(p.cancel)
-        st.update(state="queued", resume=True, rounds=st["rounds"] + 1, outcome=None, reason=None, ended_at=None,
-                  ended_epoch=None, exit_code=None, supervisor=None, agent=None, launch=None, after=[], cost_estimate=est,
-                  round_token=uuid.uuid4().hex,                       # F01: fences the supervisor spawned for THIS round
-                  timeout_s=timeout_s or st.get("timeout_s"))
-        write_json_atomic(p.config, cfg)
-        save_state(p, st)
+        with lock_run(p, path=p.cancel_lock):          # order: run lock -> cancel lock
+            if os.path.exists(p.cancel):
+                if automatic:
+                    raise LifecycleError("cancel pending", EXIT_CONFLICT)
+                os.unlink(p.cancel)
+            write_json_atomic(os.path.join(p.dir, "task.json"), {"task": followup})
+            st.update(state="queued", resume=True, rounds=st["rounds"] + 1, outcome=None, reason=None, ended_at=None,
+                      ended_epoch=None, exit_code=None, supervisor=None, agent=None, launch=None, after=[], cost_estimate=est,
+                      round_token=uuid.uuid4().hex,                       # F01: fences the supervisor spawned for THIS round
+                      timeout_s=timeout_s or st.get("timeout_s"))
+            write_json_atomic(p.config, cfg)
+            save_state(p, st)
         kit_audit.safe_append(root, "send", name, {"adapter": st["adapter"], "tier": st.get("tier"), "model": st["model"],
                                                    "round": st["rounds"]})
         spawn_supervisor(root, name)
@@ -1317,6 +1335,8 @@ def settled(st):
         return False
     if ag and ag.get("pid") is not None and agent_group_present(ag):
         return False
+    if proven_alive(st):
+        return False
     lt = (st.get("launch") or {}).get("token")
     if lt and not (ag and ag.get("pid") is not None):
         sc = scan_token(lt, launch_epoch(st))
@@ -1325,6 +1345,11 @@ def settled(st):
         if sc.indeterminate and now() <= indeterminate_bound(st):
             return False                                   # R01: a live process that may be that agent mid-exec: unknown is not gone
     return True
+
+
+def proven_alive(st):
+    """A process an earlier reconcile proved to carry the launch token (state.launch.proven) is still running."""
+    return any(is_alive(e) for e in (st.get("launch") or {}).get("proven") or ())
 
 
 def launch_epoch(st):
@@ -1407,15 +1432,20 @@ def cancel(root, name, cfg, timeout=None, _depth=0):
     st = read_json(p.state)
     if st is None:
         raise LifecycleError("no such run: %s" % safety.redact_identifier(name), EXIT_CONFLICT)
-    was_terminal = st["state"] in TERMINAL
+    try:
+        lk = lock_run(p, path=p.cancel_lock)           # ordered against send(): see there. Never the run lock (held during kills)
+    except RunGone:
+        raise LifecycleError("no such run: %s" % safety.redact_identifier(name), EXIT_CONFLICT)
+    with lk:
+        safety.write_atomic(p.cancel, b"")             # also on a finished run: recover may be about to restart it
+    was_terminal = st["state"] in TERMINAL             # a round queued since that read is caught by settled_current below
     if not was_terminal:
-        safety.write_atomic(p.cancel, b"")
         kit_audit.safe_append(root, "cancel", name, {"state": st["state"], "adapter": st.get("adapter")})
         if is_orphan(st):
             st, did = _reconcile(root, name, cfg_for(root, name), "cancelled", "cancelled (supervisor was gone)", round_ident(st), deadline=deadline)
             if did == INDETERMINATE:
-                raise LifecycleError("run %s is %s: its supervisor is gone and a process that may be its agent has an indeterminate (empty or "
-                                     "unreadable) environment; not reporting success, retry" % (safety.redact_identifier(name),
+                raise LifecycleError("run %s is %s: its supervisor is gone and a process that is or may be its agent is still running (not "
+                                     "stopped, or indeterminate: empty or unreadable environment); not reporting success, retry" % (safety.redact_identifier(name),
                                                                                                 safety.redact_identifier(st["state"])), EXIT_UNSETTLED)
         else:
             code, st = wait(root, name, timeout=timeout, settle=False)
@@ -1482,6 +1512,13 @@ def _reconcile(root, name, cfg, forced, reason, expect, deadline=None):
         lt, left_alone = (st.get("launch") or {}).get("token"), ""
         if lt:                                                # R01: the agent was spawned but never registered: found ONLY by the recorded launch token
             rest = kill_token(lt, since=launch_epoch(st), expect=[ag] if ag and ag.get("pid") is not None else (), deadline=deadline)
+            if rest.found:                                    # proven to be the agent and still running: recorded, so that a later
+                seen = [e for e in st["launch"].get("proven") or () if is_alive(e)]      # call that reads it differently keeps it
+                seen += [e for e in ({"pid": q, "ticks": proc_ticks(q)} for q in rest.found) if e not in seen]
+                st["launch"] = dict(st["launch"], proven=seen)
+                save_state(p, st)
+            if rest.found or proven_alive(st):
+                return st, INDETERMINATE                      # no bound applies
             if rest.indeterminate:
                 if now() <= indeterminate_bound(st) or (deadline is not None and now() >= deadline):
                     return st, INDETERMINATE                  # may still be the agent mid-exec: leave the run as it is, retry next tick
@@ -1554,12 +1591,12 @@ def _recover_locked(root, cfg, restart):
                 continue
             row = {"name": name, "action": "reconciled", "state": fin["state"]}
             if restart and did and fin.get("session_id") and os.path.isdir(operational(Paths(root, name), fin)["cwd"] or ""):
-                if fin["state"] == "cancelled" or _cancelled(p):     # send() would remove the marker: never restart over a cancel
+                if fin["state"] == "cancelled" or _cancelled(p):     # early refusal; send(automatic=True) decides under the cancel lock
                     row["restart_refused"] = "cancel pending"
                     out.append(row)
                     continue
                 try:
-                    code, st2 = send(root, name, "Continue: the previous round was interrupted. Resume the task.", cfg or rcfg)
+                    code, st2 = send(root, name, "Continue: the previous round was interrupted. Resume the task.", cfg or rcfg, automatic=True)
                     row.update(action="restarted", state=st2["state"])
                 except LifecycleError as ex:
                     row["restart_refused"] = str(ex)

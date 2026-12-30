@@ -231,7 +231,7 @@ class Rank4Lifecycle(unittest.TestCase):
         with mock.patch.object(rl, "nested_guard"), mock.patch.object(rl, "read_json", side_effect=lambda *a, **k: seq.pop(0) if len(seq) > 1 else seq[0]), \
                 mock.patch.object(rl, "await_settled", return_value=True), mock.patch.object(rl, "wait", return_value=(0, done)), \
                 mock.patch.object(rl, "is_orphan", return_value=False), mock.patch.object(rl.kit_audit, "safe_append"), \
-                mock.patch.object(rl.safety, "write_atomic"):
+                mock.patch.object(rl.safety, "write_atomic"), mock.patch.object(rl, "lock_run"):
             rc, st = rl.cancel("/m", "r", {})
         self.assertEqual(st["state"], "cancelled")                                  # was: rc 0 with the queued round 2
 
@@ -240,7 +240,7 @@ class Rank4Lifecycle(unittest.TestCase):
         with mock.patch.object(rl, "nested_guard"), mock.patch.object(rl, "read_json", return_value=queued), \
                 mock.patch.object(rl, "await_settled", return_value=True), mock.patch.object(rl, "is_orphan", return_value=False), \
                 mock.patch.object(rl, "wait", return_value=(0, queued)), mock.patch.object(rl.kit_audit, "safe_append"), \
-                mock.patch.object(rl.safety, "write_atomic"):
+                mock.patch.object(rl.safety, "write_atomic"), mock.patch.object(rl, "lock_run"):
             with self.assertRaises(rl.LifecycleError) as cm:
                 rl.cancel("/m", "r", {}, timeout=0.5)
         self.assertEqual(cm.exception.code, rl.EXIT_UNSETTLED)

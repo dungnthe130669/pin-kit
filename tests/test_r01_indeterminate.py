@@ -2,7 +2,7 @@
 (own uid, e.g. a setuid descendant) is INDETERMINATE, never "gone". settled(), recover(), cancel(), kill_token() and GC must not rule
 it out; the hold is bounded by the run's own timeout. The mid-exec view is injected deterministically through rl._read_environ
 (persisting beyond the bounded re-reads); real `sleep` processes carry the token. No sleep is part of any fix."""
-import io, os, signal, subprocess, sys, tempfile, time, unittest
+import io, os, signal, subprocess, sys, tempfile, threading, time, unittest
 from contextlib import contextmanager
 from unittest import mock
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -492,6 +492,175 @@ class CallerTimeout(unittest.TestCase):
         orphan(self.root, "r1", self.t)
         code, st = rl.wait(self.root, "r1", timeout=0)
         self.assertEqual(st["state"], "lost")
+
+
+@contextmanager
+def verify_view(pid, data=b""):
+    """Scans read the real environ of `pid`; every other classification (the check right before a signal) reads the token once and
+    then `data`. -> the signals sent to pid through kill_token."""
+    real_env, real_scan, real_classify, real_kill = rl._read_environ, rl.scan_token, rl._classify, os.kill
+    view, sent = {"scan": False, "reads": 0}, []
+
+    def env(p):
+        if int(p) == pid and not view["scan"]:
+            view["reads"] += 1
+            if view["reads"] >= 2:
+                return data
+        return real_env(p)
+
+    def scan(*a, **k):
+        view["scan"] = True
+        try:
+            return real_scan(*a, **k)
+        finally:
+            view["scan"] = False
+
+    def classify(*a, **k):
+        view["reads"] = 0
+        return real_classify(*a, **k)
+
+    def kill(p, sig):
+        if p == pid:
+            sent.append(sig)
+        real_kill(p, sig)
+    with mock.patch.object(rl, "_read_environ", env), mock.patch.object(rl, "scan_token", scan), \
+            mock.patch.object(rl, "_classify", classify), mock.patch.object(rl.os, "kill", kill):
+        yield sent
+
+
+class ProvenSurvivor(unittest.TestCase):
+    """A process proven to carry the token that is still running after the kill keeps the run unfinalized, whatever the check right
+    before the signal said about it."""
+    def setUp(self):
+        self.t = os.urandom(16).hex()
+        self.since = time.time()
+        self.pr = spawn(self.t)
+        time.sleep(0.2)                                               # test setup only: let `sleep` finish its own exec
+        self.root = tmp()
+
+    def tearDown(self):
+        self.pr.kill()
+        self.pr.wait()
+
+    def test_recover_never_declares_lost_while_a_found_pid_cannot_be_verified(self):
+        p = orphan(self.root, "r1", self.t, epoch=self.since)
+        with verify_view(self.pr.pid) as sent:
+            rows = rl.recover(self.root, {})
+        self.assertEqual(rows[0]["action"], "skipped-indeterminate")
+        self.assertEqual(rl.read_json(p.state)["state"], "running")
+        self.assertEqual((sent, self.pr.poll()), ([], None), "unverified: not signalled, so not gone")
+
+    def test_a_found_survivor_blocks_past_the_bound(self):
+        p = orphan(self.root, "r1", self.t, epoch=bound_passed())
+        with verify_view(self.pr.pid):
+            rows = rl.recover(self.root, {})
+        self.assertEqual((rows[0]["action"], rl.read_json(p.state)["state"]), ("skipped-indeterminate", "running"))
+
+    def test_the_proof_outlives_the_recover_tick_that_made_it(self):
+        p = orphan(self.root, "r1", self.t, epoch=bound_passed())
+        with verify_view(self.pr.pid):
+            rl.recover(self.root, {})
+        with environ_view(self.pr.pid):                               # from now on every read is empty
+            rows = rl.recover(self.root, {})
+            self.assertEqual((rows[0]["action"], rl.read_json(p.state)["state"]), ("skipped-indeterminate", "running"))
+            self.assertFalse(rl.settled(rl.read_json(p.state)))
+        self.pr.kill()
+        self.pr.wait()
+        rows = rl.recover(self.root, {})
+        self.assertEqual((rows[0]["action"], rows[0]["state"]), ("reconciled", "lost"))
+
+    def test_a_pid_proven_by_a_scan_stays_held_when_later_reads_rule_it_out(self):
+        scans = []
+        with verify_view(self.pr.pid, b"OTHER=1\0"):
+            real = rl.scan_token                                      # the view's scan: it reads the real environ
+
+            def once(*a, **k):
+                scans.append(1)
+                return real(*a, **k) if len(scans) == 1 else rl.TokenScan([], [])
+            with mock.patch.object(rl, "scan_token", once):
+                rest = rl.kill_token(self.t, grace=0.2, since=self.since)
+        self.assertEqual(rest.found, [self.pr.pid])
+        self.assertIsNone(self.pr.poll())
+
+    def test_the_caller_timeout_still_holds_for_an_unverifiable_found_pid(self):
+        p = orphan(self.root, "r1", self.t, epoch=self.since)
+        with verify_view(self.pr.pid):
+            t = time.time()
+            code, _ = rl.wait(self.root, "r1", timeout=0.1)
+            self.assertLess(time.time() - t, 1.5)
+        self.assertEqual((code, rl.read_json(p.state)["state"]), (rl.EXIT_WAIT_TIMEOUT, "running"))
+
+
+class CancelRestartRace(unittest.TestCase):
+    """Publishing a cancel and the automatic restart are ordered by one lock: recover never restarts over a cancel."""
+    def setUp(self):
+        self.root = tmp()
+        self.p = orphan(self.root, "r1", "0" * 32)
+        st = rl.read_json(self.p.state)
+        st.update(session_id="sess-1", launch=None, cwd=self.root)
+        rl.save_state(self.p, st)
+        for name, kw in (("spawn_supervisor", {}), ("_await_registration", {}), ("pre_launch_policy", {"return_value": []})):
+            m = mock.patch.object(rl, name, **kw)
+            setattr(self, name.strip("_"), m.start())
+            self.addCleanup(m.stop)
+
+    def test_a_cancel_published_after_the_restart_check_is_not_restarted_over(self):
+        real_send, real_write = rl.send, safety.write_atomic
+        entered, release, out = threading.Event(), threading.Event(), []
+
+        def delayed_write(path, data, *a):
+            if path == self.p.cancel:
+                entered.set()
+                release.wait(10)
+            return real_write(path, data, *a)
+
+        thread = threading.Thread(target=lambda: out.append(rl.cancel(self.root, "r1", {}, timeout=1)[0]))
+
+        def late_send(*a, **k):
+            release.set()
+            thread.join(10)
+            return real_send(*a, **k)
+        with mock.patch.object(rl, "send", late_send), mock.patch.object(safety, "write_atomic", delayed_write):
+            thread.start()
+            self.assertTrue(entered.wait(10))
+            rows = rl.recover(self.root, {}, restart=True)
+        self.assertEqual((rows[0]["action"], rows[0].get("restart_refused")), ("reconciled", "cancel pending"))
+        self.assertEqual(self.spawn_supervisor.call_count, 0)
+        self.assertTrue(os.path.exists(self.p.cancel))
+        self.assertEqual(len(out), 1)
+
+    def test_a_cancel_of_the_just_reconciled_run_stops_the_restart(self):
+        real_send = rl.send
+
+        def cancel_then_send(*a, **k):
+            self.assertEqual(rl.cancel(self.root, "r1", {}, timeout=1)[0], rl.EXIT_OK)
+            return real_send(*a, **k)
+        with mock.patch.object(rl, "send", cancel_then_send):
+            rows = rl.recover(self.root, {}, restart=True)
+        self.assertEqual(rows[0].get("restart_refused"), "cancel pending")
+        self.assertEqual(self.spawn_supervisor.call_count, 0)
+
+    def test_an_explicit_send_still_clears_an_earlier_cancel(self):
+        rl.recover(self.root, {})
+        rl.cancel(self.root, "r1", {}, timeout=1)
+        rl.send(self.root, "r1", "again", {})
+        self.assertFalse(os.path.exists(self.p.cancel))
+        self.assertEqual(self.spawn_supervisor.call_count, 1)
+
+    def test_publishing_a_cancel_waits_for_neither_the_run_lock_nor_outlives_gc(self):
+        with rl.lock_run(self.p):                                     # a reconcile in flight holds the run lock during its kills
+            thread = threading.Thread(target=rl.cancel, args=(self.root, "r1", {}), kwargs={"timeout": 5})
+            thread.start()
+            end = time.time() + 5
+            while not os.path.exists(self.p.cancel) and time.time() < end:
+                time.sleep(0.01)
+            self.assertTrue(os.path.exists(self.p.cancel))
+        thread.join(30)
+        ok, why = retention._remove_one(self.root, "r1", False)
+        self.assertTrue(ok, why)
+        with self.assertRaises(rl.LifecycleError):
+            rl.cancel(self.root, "r1", {})
+        self.assertFalse(os.path.exists(self.p.dir))
 
 
 class KillToken(unittest.TestCase):

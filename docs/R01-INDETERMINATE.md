@@ -74,26 +74,35 @@ definite answer), but correctness no longer depends on it.
 ## What each caller does with `indeterminate`
 
 - **`settled(st)`** (R01 branch: launch token recorded, no agent identity): not settled while anything is `found`; not settled while
-  anything is `indeterminate` and `now() <= indeterminate_bound(st)`. Every user of `settled()` (wait, cancel, send, GC through
-  `settled_current`/`retention._blocked`) inherits this: the run stays unsettled, the next poll or supervision tick retries.
-- **`_reconcile` (recover, wait, cancel, dependency watch):** kills the recorded group, then `kill_token`. If indeterminate processes
-  remain and the bound has not passed, the run is NOT finalized: the state is left as it is and `recover` reports
-  `skipped-indeterminate`; the next `recover` tick (or `wait` loop iteration) retries. After the bound it finalizes `lost`
-  (or `cancelled`) and names the remaining pids in the reason, without signalling them. A pending cancel (the cancel marker, read
-  after the kills) always makes it `cancelled`, never `lost`, and `recover --restart` does not restart such a run
-  (`restart_refused: cancel pending`).
+  anything is `indeterminate` and `now() <= indeterminate_bound(st)`. It is also not settled while a recorded proven process
+  (`state.launch.proven`) runs. Every user of `settled()` (wait, cancel, send, GC through `settled_current`/`retention._blocked`)
+  inherits this: the run stays unsettled, the next poll or supervision tick retries.
+- **`_reconcile` (recover, wait, cancel, dependency watch):** kills the recorded group, then `kill_token`. A process proven to be the
+  agent that is still running keeps the run unfinalized with no bound: its pid and start ticks are recorded in `state.launch.proven`,
+  so a later call that reads it as empty or unrelated still holds the run until it exits. If only indeterminate processes remain and
+  the bound has not passed, the run is not finalized either. In both cases the state stays non-terminal and `recover` reports
+  `skipped-indeterminate`; the next `recover` tick (or `wait` loop iteration) retries. After the bound, with nothing proven left, it
+  finalizes `lost` (or `cancelled`) and names the remaining pids in the reason, without signalling them. A pending cancel (the cancel
+  marker, read after the kills) always makes it `cancelled`, never `lost`.
+- **Cancel and automatic restart** are ordered by one per-run lock, `runs/<name>/cancel.lock`. `cancel` writes its marker while
+  holding it (on a finished run too: `recover` may be about to restart it). `send` holds it while it checks the marker and commits
+  `queued`: an explicit `send` removes the marker, `recover --restart` is refused (`restart_refused: cancel pending`). A cancel
+  published first is therefore never restarted over; one published after the restart sees the new round and cancels it.
+  Lock order: gc.lock -> run lock -> cancel lock; `cancel` takes only the cancel lock, so it does not wait behind a kill in progress.
 - **Caller timeouts:** `wait --timeout` and `cancel` pass their deadline down. Once it has passed, reconcile stops waiting on
   indeterminate processes and does NOT finalize, bound passed or not (the wait that would justify `lost` was cut short); `wait`
   returns 7 and `cancel` 8 at about the caller's timeout. A later `recover`, or a wait with a long enough timeout, finalizes.
 - **`cancel`** on an orphan whose reconcile was held back: `EXIT_UNSETTLED` with an explicit "indeterminate" message (not the
   misleading "a newer round started").
-- **`kill_token(token, grace, since, expect, deadline)`:** signals every `found` pid (token re-verified per pid right before each signal), then
+- **`kill_token(token, grace, since, expect, deadline)`:** signals every `found` pid (token re-verified per pid right before each signal;
+  one whose re-verification does not confirm it is not signalled), then
   waits up to the grace period while anything is `found` OR `indeterminate` (wait-and-recheck); a pid that resolves to `found` during the
   wait is signalled in that phase. An `indeterminate` pid is signalled ONLY if it matches a recorded identity in `expect`
   (`{"pid","ticks"}`, i.e. pid AND start ticks, so a reused pid never matches). Without such a match it is not signalled: killing a
   process we cannot prove is ours is worse than leaving the run unsettled. A pid already signalled as `found` counts as such an identity
-  from then on. `deadline` ends only the waiting on unproven indeterminate pids; it never shortens the kill of a proven one. Returns the
-  final scan so the caller can decide.
+  from then on. `deadline` ends the waiting only when no identity it may signal is still running; it never shortens the kill of a proven
+  one. Returns the final scan, with every still-running process that any scan of this call reported `found` kept in `found`, so the
+  caller can decide.
 
 ## The bound
 
