@@ -2,6 +2,16 @@
 
 > `<private-sha>` / `<private-ci-run>` mark a commit / CI run of the project's private history (not reproducible here).
 
+## 0.25.32
+Run lifecycle: four cases where a live agent was mishandled, and the R01 probe's count. **No gate, registry or policy change (`policy_revision` unchanged).**
+- **A token read followed by empty reads.** A live process whose environ read the token first and was empty on a later read (same start ticks) was ruled absent: `recover` could finalize `lost` with the agent running, and with every second read empty `settled()` was True and `kill_token` left it alive. It is now `found` when one of up to two bracketed re-reads contains the token, else `indeterminate`.
+- **Caller timeouts on an indeterminate orphan.** `wait(timeout=0.1)` took about 5 s and `cancel(timeout=0.01)` about 4 s; both now return at about the caller's timeout. A wait cut short never finalizes the run, so a short timeout does not finalize it past the R01 bound either (`recover` does). A pid already signalled as found is still escalated to SIGKILL.
+- **Boot time after a wall-clock correction.** The boot epoch was cached, so after a forward step a freshly launched process with an empty environ was excluded as older than the launch. It is now computed at each call (wall clock - `CLOCK_BOOTTIME`).
+- **Pending cancel.** A `cancel` that returned unsettled left its marker, and a later `recover --restart` restarted the run and removed it. Reconcile now finalizes such a run `cancelled`, not `lost`, and it is not restarted (`restart_refused: cancel pending`).
+- **`scripts/r01_exec_window_probe.py --focus`** counted an "absent" verdict only when its own raw read lacked the token; it now counts every one on a live agent.
+- **Not covered:** a process still unreadable at the R01 bound (KIT-14); a backward wall-clock step (KIT-15); the kill grace of a proven process and the wait for the per-run lock are not bounded by the caller's timeout; `wait` on a terminal but unsettled run still uses the settle timeout.
+- **Tests:** `tests/test_r01_indeterminate.py` and `tests/test_r01_probe.py`, written first.
+
 ## 0.25.31
 The replay speed check compares with a base run on the same host. **No gate, registry or policy change (`policy_revision` unchanged).**
 - **`make speed BASE=<ref or directory>`** (`scripts/speed_gate.py`): runs the test_23 workload with the base tree's code and this tree's code alternately (`--rounds`, default 5), each run in a fresh isolated process on the same corpus, and prints both medians in calls/s and their ratio. The script exits 0 when the new median is at least 80% of the base (`--max-slowdown`, default 0.20), 1 when it is slower, 2 when there is no trustworthy comparison (bad ref, a failed or timed-out run, unusable output, different work on the two sides, bad arguments). Through `make` both failures show as a make error. Not part of `make test`: run it for a change to replay or gate code.

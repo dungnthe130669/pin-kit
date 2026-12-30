@@ -16,7 +16,9 @@ then rules the process out. 30 ms is a guess: a process whose exec takes longer 
 Observed on one Linux kernel only (illustrative; `scripts/r01_exec_window_probe.py --focus`, 300 real spawns of `bin/mock-agent` per run):
 on <private-sha> 295-300 of 300 spawns had at least one empty read of the live agent (the cheaper raw read samples more often); with this
 change 123-124 of 300 (the per-pid classifier runs inside the sampling loop, so fewer samples land in the window). The window stayed well under the 30 ms
-re-read bound, with or without busy-loop processes. The tri-state classifier ruled the live agent "absent" in 0 samples. On a slow or oversubscribed CI runner it is longer, how much longer is not measured. A
+re-read bound, with or without busy-loop processes. The tri-state classifier ruled the live agent "absent" in 0 samples; the probe of
+that time could miss such a verdict (it counted one only when its own raw read lacked the token), so the count was repeated with the
+corrected probe (0.25.32, 300 spawns: 532364 samples, 126 empty reads across 109 spawns, 0 "absent"). On a slow or oversubscribed CI runner it is longer, how much longer is not measured. A
 time-based bound is therefore always a guess about the slowest machine.
 
 ## Options
@@ -39,7 +41,9 @@ not "this is not the agent". The scan therefore returns three classes: `found` (
 cannot be this run's agent), `indeterminate` (neither). Nobody may treat `indeterminate` as `absent`; it may stop blocking only at a
 bound derived from the run's own timeout.
 
-Per-pid classification (`_classify`), first matching row wins (the environ is read first so the common case costs one read):
+Per-pid classification (`_classify`), first matching row wins (the environ is read first so the common case costs one read). Once any
+read of this classification contained the token, the rows that rule a process out by a non-token fact about launch or session time no
+longer apply to it.
 
 | observation | class | why |
 |---|---|---|
@@ -48,8 +52,9 @@ Per-pid classification (`_classify`), first matching row wins (the environ is re
 | kernel thread (PF_KTHREAD) | absent | never has a user environment, cannot be a spawned agent |
 | PermissionError, real uid != ours (checked first: one read of `/proc/<pid>/status`) | absent | a process of another real uid: not spawned by this kit, `kill(2)` would fail with EPERM anyway |
 | environ readable, non-empty, without the token | absent | readable proof of a different environment (the common case: one read) |
-| environ contains `\0KIT_LAUNCH_TOKEN=<token>\0`, re-read, same start ticks before and after, not a zombie | found | proof; no clock-based rule below can overrule it |
-| started more than `START_SLACK_S` (2 s) before `launch.epoch` (start ticks + boot time) | absent | the agent is forked after the token is recorded and descendants after the agent, so an older process cannot be either; the slack covers boot time truncated to whole seconds and clock slew |
+| a read contains `\0KIT_LAUNCH_TOKEN=<token>\0` between two `stat` reads with the same start ticks, not a zombie (the first read, or one of up to `ENV_CONFIRM_READS` = 2 bracketed re-reads) | found | proof; no clock-based rule below can overrule it |
+| the token was seen, but no bracketed re-read contained it: only empty or failing reads, same start ticks | indeterminate (`empty`, `unreadable` or `error`) | the process was this run's a moment ago; one empty read is not proof that it is not |
+| started more than `START_SLACK_S` (2 s) before `launch.epoch` (start ticks + boot time, the latter computed at each call as wall clock - `CLOCK_BOOTTIME`) | absent | the agent is forked after the token is recorded and descendants after the agent, so an older process cannot be either; the slack covers clock slew and tick rounding |
 | its session leader exists and started more than `START_SLACK_S` before `launch.epoch` | absent | the agent is spawned with `start_new_session=True`, so the agent tree lives in a session created after the launch (or in a newer session a descendant created with `setsid`); a session id cannot be reallocated while a member uses it, so an older leader really is older. Found during implementation: without this rule an `ssh` the same user starts in a terminal after the launch (OpenSSH makes itself non-dumpable, so its environ is unreadable) would hold the run |
 | environ EMPTY, real uid != ours | absent | the kit spawns under its own uid (and could not signal another uid anyway) |
 | environ EMPTY, real uid == ours | indeterminate (`empty`) | mid-exec, exiting, or an environment that was cleared |
@@ -74,14 +79,21 @@ definite answer), but correctness no longer depends on it.
 - **`_reconcile` (recover, wait, cancel, dependency watch):** kills the recorded group, then `kill_token`. If indeterminate processes
   remain and the bound has not passed, the run is NOT finalized: the state is left as it is and `recover` reports
   `skipped-indeterminate`; the next `recover` tick (or `wait` loop iteration) retries. After the bound it finalizes `lost`
-  (or `cancelled`) and names the remaining pids in the reason, without signalling them.
+  (or `cancelled`) and names the remaining pids in the reason, without signalling them. A pending cancel (the cancel marker, read
+  after the kills) always makes it `cancelled`, never `lost`, and `recover --restart` does not restart such a run
+  (`restart_refused: cancel pending`).
+- **Caller timeouts:** `wait --timeout` and `cancel` pass their deadline down. Once it has passed, reconcile stops waiting on
+  indeterminate processes and does NOT finalize, bound passed or not (the wait that would justify `lost` was cut short); `wait`
+  returns 7 and `cancel` 8 at about the caller's timeout. A later `recover`, or a wait with a long enough timeout, finalizes.
 - **`cancel`** on an orphan whose reconcile was held back: `EXIT_UNSETTLED` with an explicit "indeterminate" message (not the
   misleading "a newer round started").
-- **`kill_token(token, grace, since, expect)`:** signals every `found` pid (token re-verified per pid right before each signal), then
+- **`kill_token(token, grace, since, expect, deadline)`:** signals every `found` pid (token re-verified per pid right before each signal), then
   waits up to the grace period while anything is `found` OR `indeterminate` (wait-and-recheck); a pid that resolves to `found` during the
   wait is signalled in that phase. An `indeterminate` pid is signalled ONLY if it matches a recorded identity in `expect`
   (`{"pid","ticks"}`, i.e. pid AND start ticks, so a reused pid never matches). Without such a match it is not signalled: killing a
-  process we cannot prove is ours is worse than leaving the run unsettled. Returns the final scan so the caller can decide.
+  process we cannot prove is ours is worse than leaving the run unsettled. A pid already signalled as `found` counts as such an identity
+  from then on. `deadline` ends only the waiting on unproven indeterminate pids; it never shortens the kill of a proven one. Returns the
+  final scan so the caller can decide.
 
 ## The bound
 
@@ -109,4 +121,7 @@ at most `timeout_s + settle` after its launch, never forever. A `found` process 
   the bound. Accepted: conservative, bounded.
 - At the bound, remaining indeterminate processes are not killed (not provably ours); a real agent that is still unreadable at that
   point survives. Backlog KIT-14.
+- A BACKWARD wall-clock step larger than `START_SLACK_S` after the launch makes a later process of the agent tree date before
+  `launch.epoch`; if it also reads empty or unreadable it is ruled "absent" (a process whose token was read in the same
+  classification is not affected). Backlog KIT-15.
 - `/proc` mounted with `hidepid` hides other uids completely; they are then not listed at all (consistent with the "absent" rule).
