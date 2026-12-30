@@ -50,7 +50,7 @@ _GLOB_META = re.compile(r"[*?\[\]{}]")
 # Glob tool patterns only: `@`, `+`, `!` are pattern syntax only as the extglob opener `x(`; alone they are ordinary name characters
 _GLOB_ANY = re.compile(r"[*?\[\]{}]|[@!+]\(")
 _GLOB_WIDE = re.compile(r"[\[\]{}]|[*?@!+]\(")       # a component the gate does not model: it may match every entry
-GLOB_CHECK_MAX_ENTRIES = 200000       # directories listed + entries seen by one Glob pattern check; more -> deny search_too_large
+GLOB_CHECK_MAX_ENTRIES = 200000       # directories listed + directory/link entries seen by one Glob pattern check; more -> deny search_too_large
 GLOB_CHECK_MAX_ALTERNATIVES = 256     # brace alternatives of one Glob pattern; more -> deny search_too_large
 # bash 5.2 `compgen -b` + `compgen -k` on the reference host (B0D-DECISIONS.md, host evidence): a profile may not carry one of these names,
 # because the shell runs its builtin/keyword, not the bound file
@@ -1531,6 +1531,8 @@ def confine(call, reg, ctx, local=None, out=None):
             if op in ("read", "write"):
                 inputs.append(snap.target)                                      # the object classified above, not a re-capture
             if op == "search":
+                if _stat(real) is not None and not (_isfile(real) or _isdir(real)):   # the search tool opens an explicit path
+                    raise ValueError("a search target must be a regular file or a directory")
                 sc, ex = _search_caps(both, allowed, c, cr, budget, _pruner(roots["workdir"][0], prune), klass)
                 caps |= sc
                 excludes |= ex
@@ -1541,7 +1543,8 @@ def confine(call, reg, ctx, local=None, out=None):
         if op == "search":
             raise SearchTooLarge("search exceeded the confine budget: narrow the path")
         raise
-    if op == "list" and "pattern" in args and _pattern_escapes(args["pattern"], _resolve(given[0], cwd)[1] if given else cwd, allowed, budget):
+    if op == "list" and "pattern" in args and _pattern_escapes(args["pattern"], _resolve(given[0], cwd)[1] if given else cwd, allowed, budget,
+                                                                 _agent(ctx["agent"])):
         caps.add(c["outside_capability"][op])
     if op == "search":
         out["excludes"] = sorted(excludes)
@@ -1597,11 +1600,11 @@ def _brace_expand(pat):
     return done
 
 
-def _pattern_escapes(pat, base, allowed, budget):
+def _pattern_escapes(pat, base, allowed, budget, agent):
     """Glob pattern -> True when it may reach outside the read roots `allowed`. Checked per brace alternative (and, with a backslash,
     also with the escapes removed): a `..` component, `~` or NUL; the literal prefix (components before the first pattern syntax), taken
     from `base` (the listed directory) when relative, must resolve inside; every later directory component is then matched against the
-    filesystem (_glob_walk). Limits: `**` is taken not to follow links, and matches of the LAST component are not resolved (they are
+    filesystem (_glob_walk; `agent` = (uid, gids), for directories the gate cannot read). Limits: `**` is taken not to follow links, and matches of the LAST component are not resolved (they are
     names in a directory inside the roots). Over GLOB_CHECK_MAX_ENTRIES or the budget -> SearchTooLarge."""
     if not (isinstance(pat, str) and len(pat) <= PATH_ARG_MAX):
         raise ValueError("a glob pattern must be a string of at most PATH_ARG_MAX characters")
@@ -1632,7 +1635,7 @@ def _pattern_escapes(pat, base, allowed, budget):
             walks[(start, dirs)] = None
     seen_entries = [0]
     try:
-        return any(_glob_walk(start, dirs, allowed, budget, seen_entries) for start, dirs in walks)
+        return any(_glob_walk(start, dirs, allowed, budget, seen_entries, agent) for start, dirs in walks)
     except BudgetExceeded:
         raise SearchTooLarge("glob pattern check exceeded the confine budget: narrow the pattern")
 
@@ -1658,39 +1661,78 @@ def _wild_match(comp, name):
     return all(c == "*" for c in comp[j:])                  # trunc-ok: the unconsumed rest of the component
 
 
-def _dir_id(path):
-    """-> (st_dev, st_ino) when `path`, links followed, is a directory, else None. A link loop or an over-long name is no directory;
-    any other error raises (the gate parks)."""
+def _agent_denied(path, agent, roots, listing=False):
+    """True only when the mode bits show that the agent cannot get through `path`: an ancestor of its realpath, strictly below one of
+    `roots`, that it may not search (the roots and above are taken as reachable), or, with `listing`, a directory it may not both read
+    and search. For a non-owner any group or other bit counts as access (the group
+    bits are also the ACL mask). Uid 0, or anything that cannot be examined, -> False."""
+    uid, gids = agent
+
+    def lacks(st, usr):
+        if st.st_uid == uid:
+            return not st.st_mode & usr
+        return not st.st_mode & ((usr >> 3) | (usr >> 6))
+
+    if uid == 0:
+        return False
+    real = os.path.realpath(path)
+    d, above = os.path.dirname(real), []
+    while any(d != r and _within(d, r) for r in roots):
+        above.append(d)
+        d = os.path.dirname(d)
+    try:
+        if any(lacks(os.stat(a), stat.S_IXUSR) for a in reversed(above)):
+            return True
+        if not listing:
+            return False
+        st = os.stat(real)
+    except OSError:
+        return False
+    return lacks(st, stat.S_IRUSR) or lacks(st, stat.S_IXUSR)
+
+
+def _dir_id(path, agent, roots):
+    """-> (st_dev, st_ino) when `path`, links followed, is a directory, else None. A link loop, an over-long name, or a path the gate
+    and the agent are both refused (_agent_denied) is no directory; any other error raises (the gate parks)."""
     try:
         st = os.stat(path)
     except OSError as e:
         if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG):
             return None
+        if e.errno in (errno.EACCES, errno.EPERM) and _agent_denied(path, agent, roots):
+            return None
         raise
     return (st.st_dev, st.st_ino) if stat.S_ISDIR(st.st_mode) else None
 
 
-def _glob_walk(start, dirs, allowed, budget, count):
+def _glob_walk(start, dirs, allowed, budget, count, agent):
     """Follow the directory components `dirs` of a pattern from `start` -> True when one of them may enter a directory whose realpath
-    is outside `allowed`. `count` = [directories listed + entries seen], shared by the whole check."""
+    is outside `allowed`. `count` = [directories listed + directory and link entries seen], shared by the whole check: other entries
+    cannot be entered, so they only cost time (the budget)."""
     def add(n):
         count[0] += n
         if count[0] > GLOB_CHECK_MAX_ENTRIES:
             raise SearchTooLarge("glob pattern check listed more than GLOB_CHECK_MAX_ENTRIES entries: narrow the pattern")
 
     def entries(d):
+        """The directory and link entries of `d`."""
         budget.check()
         try:
             with os.scandir(d) as it:
                 add(1)
-                for e in it:
-                    add(1)
-                    yield e
+                for n, e in enumerate(it, 1):
+                    if n % 1024 == 0:
+                        budget.check()
+                    if e.is_symlink() or e.is_dir(follow_symlinks=False):
+                        add(1)
+                        yield e
         except OSError as e:                                # cannot list what the agent may be able to: raise (the gate parks)
+            if e.errno in (errno.EACCES, errno.EPERM) and _agent_denied(d, agent, allowed, listing=True):
+                return
             if e.errno not in (errno.ENOENT, errno.ENOTDIR):
                 raise
 
-    frontier = {_dir_id(start): start}
+    frontier = {_dir_id(start, agent, allowed): start}
     frontier.pop(None, None)
     for comp in dirs:
         nxt, walked = {}, set()
@@ -1705,7 +1747,7 @@ def _glob_walk(start, dirs, allowed, budget, count):
                     nxt[i] = x
                     for e in entries(x):
                         if e.is_dir(follow_symlinks=False):
-                            sub = _dir_id(e.path)
+                            sub = _dir_id(e.path, agent, allowed)
                             if sub is not None:
                                 stack.append((sub, e.path))
                 continue
@@ -1721,7 +1763,7 @@ def _glob_walk(start, dirs, allowed, budget, count):
                         found.append(e.path)
             for p in found:
                 budget.check()
-                sub = _dir_id(p)
+                sub = _dir_id(p, agent, allowed)
                 if sub is None:
                     continue
                 if not any(_within(_realpath(p), r) for r in allowed):

@@ -129,6 +129,63 @@ class GlobWildcardLinks(_Tree):
             self.assertEqual(self.outcome(self.glob("*/*.py")), ("deny", "search_too_large"))
 
 
+@unittest.skipIf(os.geteuid() == 0, "root reads every directory")
+class GlobUnreadableDirectories(_Gate):
+    """The test user stands for the gate; the agent of the context is another uid with no shared group. A directory the gate cannot read
+    is skipped only when the mode bits show the agent cannot read or enter it either."""
+    PATTERNS = ("*/*.json", "*/x/*.json", "**/x/*.py", "*/*/*.py", "locked/*/*.py", "**/*/*.py")
+
+    def locked(self, mode):
+        d = os.path.join(self.box.wd, "locked")
+        os.makedirs(os.path.join(d, "x"), exist_ok=True)
+        os.chmod(d, mode)
+        self.addCleanup(os.chmod, d, 0o700)
+
+    def glob(self, pattern):
+        return self.box.decide(call("Glob", {"path": ".", "pattern": pattern}), G)
+
+    def test_directory_closed_to_the_agent_too_is_skipped(self):
+        for mode in (0o000, 0o600, 0o200):
+            self.locked(mode)
+            for pat in self.PATTERNS:
+                self.assertEqual(self.outcome(self.glob(pat)), ("allow", "within_policy"), (oct(mode), pat))
+            os.chmod(os.path.join(self.box.wd, "locked"), 0o700)
+
+    def test_directory_the_agent_may_open_parks(self):
+        for mode in (0o005, 0o050):                                  # closed to its owner (the gate here), open to others
+            self.locked(mode)
+            for pat in ("*/x/*.json", "**/x/*.py"):
+                self.assertEqual(self.outcome(self.glob(pat)), ("park", "gate_error"), (oct(mode), pat))
+            os.chmod(os.path.join(self.box.wd, "locked"), 0o700)
+
+    def test_outward_link_next_to_a_locked_directory_is_still_found(self):
+        self.locked(0o000)
+        out = os.path.join(self.box.root, "outside")
+        os.makedirs(out)
+        os.symlink(out, os.path.join(self.box.wd, "zlink"))
+        self.assertIn("read_outside_roots", self.glob("*/*.json")["capabilities"])
+
+
+class GlobBoundCountsDirectories(_Gate):
+    def test_files_do_not_count_against_the_bound(self):
+        for i in range(3):
+            for j in range(40):
+                self.box.put("node_modules/p%d/f%d.js" % (i, j), "")
+        with mock.patch.object(pol, "GLOB_CHECK_MAX_ENTRIES", 20):
+            for pat in ("**/components/*.tsx", "**/*/x/*.py", "node_modules/*/*.js", "*/*/*.js"):
+                d = self.box.decide(call("Glob", {"path": ".", "pattern": pat}), G)
+                self.assertEqual(self.outcome(d), ("allow", "within_policy"), pat)
+
+    def test_budget_is_checked_while_listing_files(self):
+        for j in range(3000):
+            self.box.put("many/f%d" % j, "")
+        seen = []
+        real = pol._Budget.check
+        with mock.patch.object(pol._Budget, "check", lambda b: seen.append(sys._getframe(1).f_code.co_name) or real(b)):
+            self.box.decide(call("Glob", {"path": ".", "pattern": "many/*/x"}), G)
+        self.assertGreaterEqual(seen.count("entries"), 3)
+
+
 class NonRegularTargets(_Gate):
     def run_bounded(self, fn, fifo):
         res = {}
@@ -162,6 +219,14 @@ class NonRegularTargets(_Gate):
             d = self.box.decide(c, ALL)
             self.assertEqual(self.outcome(d), ("park", "gate_error"), c)
             self.assertEqual(d["inputs"], [], c)
+
+    def test_search_of_an_explicit_fifo_parks(self):
+        os.makedirs(os.path.join(self.box.wd, "d"))
+        os.mkfifo(os.path.join(self.box.wd, "d", "pipe"))
+        d = self.box.decide(call("Grep", {"pattern": "x", "path": "d/pipe"}), ALL)
+        self.assertEqual(self.outcome(d), ("park", "gate_error"))
+        d = self.box.decide(call("Grep", {"pattern": "x", "path": "d"}), ALL)          # a directory holding one stays searchable
+        self.assertEqual(self.outcome(d), ("allow", "within_policy"))
 
     def test_read_of_a_directory_is_unchanged(self):
         self.assertEqual(self.box.decide(call("Read", {"path": "."}), ALL)["outcome"], "allow")
