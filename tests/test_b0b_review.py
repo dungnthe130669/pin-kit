@@ -3,7 +3,7 @@ review's exact failing input; on the reviewed code every one of them FAILED (rec
 below only bridge the new keyword arguments (trusted execution context, external checkpoint) so the same test runs against the old API and
 shows the old behaviour instead of a TypeError. Mock/synthetic only: no network, no real secret (the token-shaped strings are built at run
 time from fragments), every file lives in a temp dir."""
-import copy, inspect, json, os, shutil, sys, tempfile, unittest
+import copy, importlib.util, inspect, json, os, shutil, sys, tempfile, unittest
 from types import MappingProxyType
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, KIT)
@@ -483,7 +483,7 @@ class F11Schema(unittest.TestCase):
         self.assertFalse(hasattr(schema_check, "_portable") and "_portable" in inspect.getsource(schema_check._check))
 
 
-@unittest.skipUnless(__import__("importlib").util.find_spec("jsonschema"), "jsonschema not installed: differential test skipped")
+@unittest.skipUnless(importlib.util.find_spec("jsonschema"), "jsonschema not installed: differential test skipped")
 class F11Differential(unittest.TestCase):
     def test_f11_local_checker_agrees_with_a_standard_validator(self):
         import jsonschema
