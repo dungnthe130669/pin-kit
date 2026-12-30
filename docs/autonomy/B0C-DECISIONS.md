@@ -39,7 +39,8 @@ returns the raw `inputs` (the record keeps the display copy). `autonomy_policy.o
 
 **Executor contract (NOT verified: there is no production executor yet).** An executor that runs an allowed read/write must open
 each target with `open_checked(decision["inputs"][i], ...)` (or an equivalent descriptor-based open with the same identity check)
-and must refuse on any exception. Searches (`Grep`/`Glob`) are not bound this way: the gate's check is an over-approximating walk at
+and must refuse on any exception. Since 0.25.33 the open does not block, and a target that is not a regular file or a
+directory is refused. Searches (`Grep`/`Glob`) are not bound this way: the gate's check is an over-approximating walk at
 decision time; a search executor still has to confine itself (BOUNDED-SHELL.md, runner confinement).
 
 **Limits.** The check binds the object at open time only; a writer that already holds its own fd, or a second process that edits
@@ -93,6 +94,20 @@ patterns; other alias forms (8.3 short names, trailing dots/spaces on Windows) a
 **Glob pattern traversal (review: unverified).** `Glob` checked only `path`. Now the `pattern` is checked as well: a `..` component, a
 leading `~` or a NUL is `read_outside_roots` (deny, replan); an absolute pattern's literal prefix (components before the first
 glob metacharacter) is resolved and must lie inside a read root. Patterns without `..` are relative to the checked `path`.
+
+**Glob wildcard over a link (0.25.33).** Options: (a) refuse every wildcard directory component (refuses `src/*/*.py`); (b) rely on the
+observed no-follow of the real tool; (c) list the directories the components can match and refuse a link that resolves outside the read
+roots. Chosen: (c), with `**` on real directories only. Components may match more names than the tool would (`[..]`, `{}`, extglob match
+every entry; case is ignored; dot names are matched by `*`). Limits: `**` rests on one CLI version's behaviour; matches of the last
+component are not resolved (names only); the tree can change between check and use, and Glob has no executor file list.
+
+**Non-regular targets (0.25.33).** Options: non-blocking open only; refuse at decision time only. Chosen: both, so a FIFO is refused at
+the check and a swapped-in one cannot block `open_checked`. Limit: a device node swapped in after the check is refused, but the open
+itself may already have had driver side effects.
+
+**Long dict keys (0.25.33).** Options: show the full redacted key; deny actions with long keys. Chosen: show it; `ACTION_TEXT_MAX`
+still bounds the action. Limit: the approval question is still cut at 1000 characters with a marker; the record field `action` has the
+whole key.
 
 ## E4. The approver and the audit see the whole (redacted) action (finding 4, MED)
 

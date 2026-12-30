@@ -2,6 +2,15 @@
 
 > `<private-sha>` / `<private-ci-run>` mark a commit / CI run of the project's private history (not reproducible here).
 
+## 0.25.33
+Autonomy gate: Glob wildcard over links, non-regular files, long header names. **Gate change, stricter only; no registry change (`policy_revision` unchanged).**
+- **Glob patterns that leave the read roots through a link are refused.** Before, only the literal prefix of a `pattern` was resolved, so `*/*.json` or `l?nk/*.json` over a directory link pointing outside was allowed with `search_workdir`. Now the directory components after the literal prefix are walked, and a match whose resolved directory is outside the read roots gives `read_outside_roots`. A wildcard component is treated as following links; `**` enters real directories only (observed Claude Code 2.1.358 behaviour). The last component is not resolved. Brace alternatives are each checked, and a pattern with a backslash is also checked with it removed. Ordinary patterns, absolute ones inside the workdir included, are unchanged.
+- **Bounds, fail closed:** more than 200,000 directories listed plus entries seen, more than 256 brace alternatives, or the confine budget gives `search_too_large`.
+- **Newly refused though it may list nothing outside:** a brace alternative that is absolute or contains `..` (`{,src}/*.py` expands to `/*.py`), and an outward link whose name starts with a dot matched by `*`.
+- **A target that is not a regular file or a directory** (FIFO, socket, device) parks `gate_error`. Before, a Read of a FIFO was allowed and `open_checked` blocked. `open_checked` now opens without blocking and refuses such a file swapped in after the check.
+- **Header and other dict keys are shown in full** (redacted) in the recorded action and the approval question, never as `key-<hash>`. Two keys that redact to the same text park `gate_error`.
+- **Tests:** `tests/test_gate_glob_fifo_keys.py`, written first; 14 of its first 21 tests failed before the change.
+
 ## 0.25.31
 The replay speed check compares with a base run on the same host. **No gate, registry or policy change (`policy_revision` unchanged).**
 - **`make speed BASE=<ref or directory>`** (`scripts/speed_gate.py`): runs the test_23 workload with the base tree's code and this tree's code alternately (`--rounds`, default 5), each run in a fresh isolated process on the same corpus, and prints both medians in calls/s and their ratio. The script exits 0 when the new median is at least 80% of the base (`--max-slowdown`, default 0.20), 1 when it is slower, 2 when there is no trustworthy comparison (bad ref, a failed or timed-out run, unusable output, different work on the two sides, bad arguments). Through `make` both failures show as a make error. Not part of `make test`: run it for a change to replay or gate code.
