@@ -222,6 +222,7 @@ def _boot_epoch():
 
 
 EXEC_WINDOW_RETRIES, EXEC_WINDOW_SLEEP_S = 6, 0.005          # fast path only: correctness does not depend on these (R01-INDETERMINATE.md)
+ENV_CONFIRM_READS = 2                                         # fast path only: bracketed re-reads per classification
 START_SLACK_S = 2.0                                           # boot time is whole seconds + clock slew: never exclude a real descendant
 FOUND, ABSENT, INDETERMINATE = "found", "absent", "indeterminate"
 TokenScan = collections.namedtuple("TokenScan", "found indeterminate")
@@ -229,9 +230,11 @@ TokenScan = collections.namedtuple("TokenScan", "found indeterminate")
 
 def _classify(pid, needle, since):
     """-> FOUND | ABSENT | (INDETERMINATE, why, ticks) for one /proc entry; the table is in docs/R01-INDETERMINATE.md.
-    ABSENT only on proof (gone, zombie, kernel thread, started before the launch, a readable environ without the token, another real
-    uid); an EMPTY environ of a live own-uid process (execve in flight, exiting, cleared) or an own-uid PermissionError is
-    INDETERMINATE, never absent. Permission errors are never conflated with an empty environ."""
+    FOUND needs a token read bracketed by two stat() reads with equal start ticks. ABSENT only on proof (gone, zombie, kernel
+    thread, started before the launch, a readable environ without the token, another real uid); an EMPTY environ of a live own-uid
+    process (execve in flight, exiting, cleared) or an own-uid PermissionError is INDETERMINATE, never absent, and once the token
+    was read neither empty or failing re-reads nor the launch/session/uid filters make it absent. Permission errors are never
+    conflated with an empty environ."""
     def stat():
         with open("/proc/%s/stat" % pid) as f:
             data = f.read()
@@ -256,17 +259,33 @@ def _classify(pid, needle, since):
         state, flags, ticks, sid = stat()
         if state == "Z" or flags & 0x200000:                    # zombie, kernel thread (PF_KTHREAD)
             return ABSENT
-        if env:                                                 # the token: proof, no clock-based filter can overrule it
-            env2 = _read_environ(pid)
-            state2, _, ticks2, _ = stat()                       # same live incarnation before and after the re-read (pid reuse)
-            return FOUND if needle in b"\0" + env2 + b"\0" and state2 != "Z" and ticks2 == ticks else ABSENT
-        if since is not None:
+        saw = bool(env)                                         # this read carried the token (not yet bracketed by two stat())
+        if not saw and since is not None:
             if before_launch(ticks):
                 return ABSENT                                   # forked before the token existed: neither the agent nor a descendant
             if sid > 0 and sid != int(pid) and before_launch(proc_ticks(sid)):
                 return ABSENT                                   # in a session created before the launch; the agent got a NEW session at spawn
-        if why is None and _real_uid(pid) != os.getuid():
-            return ABSENT                                       # empty environ of another real uid: same rule
+        if env is not None:                                     # readable: re-read between two stat() of the same incarnation
+            for _ in range(ENV_CONFIRM_READS):
+                try:
+                    env2 = _read_environ(pid)
+                except (FileNotFoundError, ProcessLookupError):
+                    return ABSENT
+                except PermissionError:
+                    why = "unreadable"
+                    break
+                except OSError:
+                    why = "error"
+                    break
+                state2, _, ticks2, _ = stat()
+                if state2 == "Z" or ticks2 != ticks:
+                    return ABSENT                               # that incarnation is gone (pid reuse)
+                if needle in b"\0" + env2 + b"\0":
+                    return FOUND
+                if env2:
+                    return ABSENT                               # readable proof of another environment
+        if not saw and why in (None, "unreadable") and _real_uid(pid) != os.getuid():
+            return ABSENT                                       # empty or unreadable environ of another real uid: same rule
         return (INDETERMINATE, why or "empty", ticks)
     except (OSError, ValueError, IndexError):
         return ABSENT                                           # /proc entry vanished (or unparsable) between reads: gone

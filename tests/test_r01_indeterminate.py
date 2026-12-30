@@ -43,6 +43,21 @@ def environ_view(pid, empty_reads=None, raise_exc=None):
         yield n
 
 
+@contextmanager
+def flicker_view(pid, empty_when):
+    """Reads of /proc/<pid>/environ are numbered 1, 2, ...; read i returns b'' when empty_when(i), else the real file."""
+    real, n = rl._read_environ, {"reads": 0}
+
+    def view(p):
+        if int(p) == pid:
+            n["reads"] += 1
+            if empty_when(n["reads"]):
+                return b""
+        return real(p)
+    with mock.patch.object(rl, "_read_environ", view):
+        yield n
+
+
 def bound_passed(epoch_offset=10):
     return time.time() - rl.DEFAULT_TIMEOUT_S - rl.settle_timeout_default() - epoch_offset
 
@@ -159,6 +174,65 @@ class Classify(unittest.TestCase):
         self.assertEqual(rl.token_pids(self.t), [self.pr.pid])
 
 
+class EnvironFlicker(unittest.TestCase):
+    """A token read followed by empty re-reads of the same live incarnation is found or indeterminate, never absent."""
+    def setUp(self):
+        self.t = os.urandom(16).hex()
+        self.since = time.time()
+        self.pr = spawn(self.t)
+        self.needle = b"\0" + rl.LAUNCH_ENV.encode() + b"=" + self.t.encode() + b"\0"
+        time.sleep(0.2)                                               # test setup only: let `sleep` finish its own exec
+
+    def tearDown(self):
+        self.pr.kill()
+        self.pr.wait()
+
+    def test_token_then_one_empty_reread_is_found(self):
+        with flicker_view(self.pr.pid, lambda i: i == 2):
+            self.assertEqual(rl.scan_token(self.t, self.since).found, [self.pr.pid])
+
+    def test_alternating_empty_reads_are_found(self):
+        with flicker_view(self.pr.pid, lambda i: i % 2 == 0):
+            self.assertIn(self.pr.pid, rl.scan_token(self.t, self.since).found)
+        with flicker_view(self.pr.pid, lambda i: i % 2 == 0):
+            self.assertFalse(rl.settled(terminal(self.t, epoch=self.since)))
+
+    def test_alternating_empty_reads_kill_token_kills(self):
+        with flicker_view(self.pr.pid, lambda i: i % 2 == 0):
+            rest = rl.kill_token(self.t, grace=2.0, since=self.since)
+        self.assertIsNotNone(self.pr.wait(timeout=10))
+        self.assertEqual(rest.found + pids(rest.indeterminate), [])
+
+    def test_token_then_persistently_empty_is_indeterminate(self):
+        with flicker_view(self.pr.pid, lambda i: i >= 2):
+            r = rl._classify(str(self.pr.pid), self.needle, self.since)
+        self.assertEqual(r, (rl.INDETERMINATE, "empty", rl.proc_ticks(self.pr.pid)))
+        with flicker_view(self.pr.pid, lambda i: i >= 2):
+            sc = rl.scan_token(self.t, self.since)
+        self.assertIn(self.pr.pid, pids(sc.indeterminate))
+        self.assertNotIn(self.pr.pid, sc.found)
+
+    def test_seen_token_is_not_overruled_by_the_launch_filter(self):
+        with flicker_view(self.pr.pid, lambda i: i >= 2):
+            r = rl._classify(str(self.pr.pid), self.needle, time.time() + 100)
+        self.assertEqual(r[0], rl.INDETERMINATE)
+
+    def test_token_then_a_failing_reread_is_indeterminate_with_its_reason(self):
+        real = rl._read_environ
+        for exc, why in ((PermissionError(13, "denied"), "unreadable"), (OSError(5, "io"), "error")):
+            n = {"reads": 0}
+
+            def view(p):
+                if int(p) == self.pr.pid:
+                    n["reads"] += 1
+                    if n["reads"] >= 2:
+                        raise exc
+                return real(p)
+            with mock.patch.object(rl, "_read_environ", view):
+                r = rl._classify(str(self.pr.pid), self.needle, self.since)
+            self.assertEqual(r, (rl.INDETERMINATE, why, rl.proc_ticks(self.pr.pid)), why)
+
+
 class Settled(unittest.TestCase):
     def setUp(self):
         self.t = os.urandom(16).hex()
@@ -265,6 +339,23 @@ class Recover(unittest.TestCase):
         self.assertEqual(cm.exception.code, rl.EXIT_UNSETTLED)
         self.assertIn("indeterminate", str(cm.exception))
         self.assertEqual(rl.read_json(p.state)["state"], "running")
+
+    def test_recover_with_one_empty_reread_kills_and_finalizes(self):
+        time.sleep(0.2)                                               # test setup only: let `sleep` finish its own exec
+        orphan(self.root, "r1", self.t)
+        with flicker_view(self.pr.pid, lambda i: i == 2):
+            rows = rl.recover(self.root, {})
+        self.assertEqual((rows[0]["action"], rows[0]["state"]), ("reconciled", "lost"))
+        self.assertIsNotNone(self.pr.wait(timeout=10))
+
+    def test_recover_token_then_persistently_empty_is_skipped(self):
+        time.sleep(0.2)
+        p = orphan(self.root, "r1", self.t)
+        with flicker_view(self.pr.pid, lambda i: i >= 2):
+            rows = rl.recover(self.root, {})
+        self.assertEqual(rows[0]["action"], "skipped-indeterminate")
+        self.assertEqual(rl.read_json(p.state)["state"], "running")
+        self.assertIsNone(self.pr.poll())
 
 
 class KillToken(unittest.TestCase):
