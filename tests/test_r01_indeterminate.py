@@ -2,7 +2,7 @@
 (own uid, e.g. a setuid descendant) is INDETERMINATE, never "gone". settled(), recover(), cancel(), kill_token() and GC must not rule
 it out; the hold is bounded by the run's own timeout. The mid-exec view is injected deterministically through rl._read_environ
 (persisting beyond the bounded re-reads); real `sleep` processes carry the token. No sleep is part of any fix."""
-import io, os, subprocess, sys, tempfile, time, unittest
+import io, os, signal, subprocess, sys, tempfile, time, unittest
 from contextlib import contextmanager
 from unittest import mock
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -387,6 +387,67 @@ class Recover(unittest.TestCase):
         self.assertIsNone(self.pr.poll())
 
 
+class CallerTimeout(unittest.TestCase):
+    """wait/cancel on a persistently indeterminate orphan return within the caller's timeout; cutting the wait short never declares
+    the run lost."""
+    def setUp(self):
+        self.t = os.urandom(16).hex()
+        self.since = time.time()
+        self.pr = spawn(self.t)
+        time.sleep(0.2)                                               # test setup only: let `sleep` finish its own exec
+        self.root = tmp()
+        env = mock.patch.dict(os.environ, {"KIT_RUN_SETTLE_TIMEOUT": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def tearDown(self):
+        self.pr.kill()
+        self.pr.wait()
+
+    def timed(self, fn):
+        t = time.time()
+        out = fn()
+        self.assertLess(time.time() - t, 1.5)
+        return out
+
+    def test_wait_returns_at_the_caller_timeout(self):
+        p = orphan(self.root, "r1", self.t, epoch=self.since, timeout_s=3)
+        with environ_view(self.pr.pid):
+            code, st = self.timed(lambda: rl.wait(self.root, "r1", timeout=0.1))
+        self.assertEqual((code, st["state"]), (rl.EXIT_WAIT_TIMEOUT, "running"))
+        self.assertEqual(rl.read_json(p.state)["state"], "running")
+        self.assertIsNone(self.pr.poll())
+
+    def test_cancel_returns_at_the_caller_timeout(self):
+        p = orphan(self.root, "r1", self.t, epoch=self.since, timeout_s=3)
+        with environ_view(self.pr.pid), self.assertRaises(rl.LifecycleError) as cm:
+            t = time.time()
+            try:
+                rl.cancel(self.root, "r1", {}, timeout=0.01)
+            finally:
+                self.assertLess(time.time() - t, 1.5)
+        self.assertEqual(cm.exception.code, rl.EXIT_UNSETTLED)
+        self.assertIn("indeterminate", str(cm.exception))
+        self.assertEqual(rl.read_json(p.state)["state"], "running")
+
+    def test_a_cut_short_wait_past_the_bound_does_not_finalize_but_recover_does(self):
+        p = orphan(self.root, "r1", self.t, epoch=bound_passed())
+        with environ_view(self.pr.pid):
+            code, st = self.timed(lambda: rl.wait(self.root, "r1", timeout=0.1))
+            self.assertEqual((code, st["state"]), (rl.EXIT_WAIT_TIMEOUT, "running"))
+            rows = rl.recover(self.root, {})
+        self.assertEqual((rows[0]["action"], rows[0]["state"]), ("reconciled", "lost"))
+        self.assertIn(str(self.pr.pid), rl.read_json(p.state)["reason"])
+        self.assertIsNone(self.pr.poll())
+
+    def test_wait_with_zero_timeout_still_reconciles_a_dead_orphan(self):
+        self.pr.kill()
+        self.pr.wait()
+        orphan(self.root, "r1", self.t)
+        code, st = rl.wait(self.root, "r1", timeout=0)
+        self.assertEqual(st["state"], "lost")
+
+
 class KillToken(unittest.TestCase):
     def setUp(self):
         self.t = os.urandom(16).hex()
@@ -421,6 +482,36 @@ class KillToken(unittest.TestCase):
             rest = rl.kill_token(self.t, grace=2.0, since=self.since)
         self.assertIsNotNone(self.pr.wait(timeout=10))
         self.assertNotIn(self.pr.pid, rest.found + pids(rest.indeterminate))
+
+    def test_deadline_stops_the_wait_on_an_indeterminate_pid(self):
+        with environ_view(self.pr.pid):
+            t = time.time()
+            rest = rl.kill_token(self.t, grace=2.0, since=self.since, deadline=time.time() + 0.1)
+            self.assertLess(time.time() - t, 1.0)
+        self.assertIn(self.pr.pid, pids(rest.indeterminate))
+        self.assertIsNone(self.pr.poll())
+
+    def test_passed_deadline_does_not_shorten_the_kill_of_a_found_pid(self):
+        rl.kill_token(self.t, grace=2.0, since=self.since, deadline=time.time() - 1)
+        self.assertIsNotNone(self.pr.wait(timeout=10))
+
+    def test_passed_deadline_still_escalates_a_signalled_pid_that_then_reads_empty(self):
+        t = os.urandom(16).hex()
+        pr = subprocess.Popen(["sleep", "60"], env=dict(os.environ, KIT_LAUNCH_TOKEN=t), start_new_session=True,
+                              preexec_fn=lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN))
+        try:
+            time.sleep(0.2)
+            real_kill, sent = os.kill, []
+
+            def kill(pid, sig):
+                sent.append(pid)
+                real_kill(pid, sig)
+            with flicker_view(pr.pid, lambda i: pr.pid in sent), mock.patch.object(rl.os, "kill", kill):
+                rl.kill_token(t, grace=0.3, since=self.since, deadline=time.time() - 1)
+            self.assertIsNotNone(pr.wait(timeout=10))
+        finally:
+            pr.kill()
+            pr.wait()
 
 
 if __name__ == "__main__":

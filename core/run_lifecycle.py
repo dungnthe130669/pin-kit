@@ -330,10 +330,12 @@ def token_pids(token, since=None):
     return scan_token(token, since).found
 
 
-def kill_token(token, grace=KILL_GRACE_S, since=None, expect=()):
+def kill_token(token, grace=KILL_GRACE_S, since=None, expect=(), deadline=None):
     """SIGTERM then SIGKILL every process carrying the launch token; the token is re-verified from /proc right before each signal.
     Waits (up to the phase's grace) while anything is found OR indeterminate, signalling pids that resolve to found meanwhile. An
-    indeterminate pid is signalled only if it is a recorded identity in `expect` ({"pid","ticks"}: same pid AND start ticks).
+    indeterminate pid is signalled only if it is a recorded identity in `expect` ({"pid","ticks"}: same pid AND start ticks) or
+    was already signalled here as found. `deadline` (a now() value: the caller's own timeout) only cuts short the waiting on
+    pids that are neither found nor such an identity; it never shortens the kill of a proven one.
     -> the final TokenScan (callers keep the run unsettled while it still has indeterminate entries)."""
     needle = b"\0" + LAUNCH_ENV.encode() + b"=" + token.encode() + b"\0" if isinstance(token, str) else b""
     ids = {(e.get("pid"), e.get("ticks")) for e in expect or () if e}
@@ -343,9 +345,13 @@ def kill_token(token, grace=KILL_GRACE_S, since=None, expect=()):
             return sc
         hit, end = set(), now() + wait_s
         while True:
+            if deadline is not None and now() >= deadline and not sc.found and not any((e["pid"], e["ticks"]) in ids for e in sc.indeterminate):
+                return sc
             for pid in sc.found:
+                ticks = proc_ticks(pid)                       # taken BEFORE the proof, so the identity remembered is the proven one
                 if pid not in hit and _classify(str(pid), needle, since) == FOUND:
                     hit.add(pid)
+                    ids.add((pid, ticks))                     # proven once: stays signallable if it reads empty later
                     try:
                         os.kill(pid, sig)
                     except OSError:
@@ -1256,6 +1262,7 @@ def wait(root, name, timeout=None, poll=0.1, settle=True):
     default 10 s; otherwise EXIT_UNSETTLED). Returns (exit_code, state). An orphaned run (supervisor dead) is reconciled."""
     p = Paths(root, name)
     end = None if timeout is None else now() + timeout
+    tried = False
     while True:
         st = read_json(p.state)
         if st is None:
@@ -1270,10 +1277,13 @@ def wait(root, name, timeout=None, poll=0.1, settle=True):
                 continue                                       # a newer round started while settling: wait for THAT round
             return EXIT_UNSETTLED, st2 or st
         if is_orphan(st):
-            time.sleep(1.0)                                  # let a just-finishing supervisor commit its terminal state
+            if tried and end is not None and now() >= end:    # at least one reconcile attempt, even with timeout=0
+                return EXIT_WAIT_TIMEOUT, st
+            time.sleep(1.0 if end is None else max(0.0, min(1.0, end - now())))  # let a just-finishing supervisor commit its terminal state
             st = read_json(p.state)
-            if st["state"] not in TERMINAL and is_orphan(st):
-                st = reconcile_orphan(root, name, cfg_for(root, name), expect=round_ident(st))
+            if st is not None and st["state"] not in TERMINAL and is_orphan(st):
+                st = reconcile_orphan(root, name, cfg_for(root, name), expect=round_ident(st), deadline=end)
+                tried = True
             continue
         if end is not None and now() > end:
             return EXIT_WAIT_TIMEOUT, st
@@ -1402,7 +1412,7 @@ def cancel(root, name, cfg, timeout=None, _depth=0):
         safety.write_atomic(p.cancel, b"")
         kit_audit.safe_append(root, "cancel", name, {"state": st["state"], "adapter": st.get("adapter")})
         if is_orphan(st):
-            st, did = _reconcile(root, name, cfg_for(root, name), "cancelled", "cancelled (supervisor was gone)", round_ident(st))
+            st, did = _reconcile(root, name, cfg_for(root, name), "cancelled", "cancelled (supervisor was gone)", round_ident(st), deadline=deadline)
             if did == INDETERMINATE:
                 raise LifecycleError("run %s is %s: its supervisor is gone and a process that may be its agent has an indeterminate (empty or "
                                      "unreadable) environment; not reporting success, retry" % (safety.redact_identifier(name),
@@ -1445,14 +1455,16 @@ def round_ident(st):
 
 
 def reconcile_orphan(root, name, cfg, forced="lost", reason="supervisor process disappeared before the run reached a terminal state",
-                     expect=None):
-    return _reconcile(root, name, cfg, forced, reason, expect)[0]
+                     expect=None, deadline=None):
+    return _reconcile(root, name, cfg, forced, reason, expect, deadline)[0]
 
 
-def _reconcile(root, name, cfg, forced, reason, expect):
+def _reconcile(root, name, cfg, forced, reason, expect, deadline=None):
     """Finalize an orphaned run. Serialized with send() on the per-run lock; under it the state is re-read and the orphan check
     plus the round identity (`expect`, from round_ident() at the time the caller decided) are re-validated. A newer round, a
-    live supervisor or a terminal state => nothing is touched and the CURRENT state is returned."""
+    live supervisor or a terminal state => nothing is touched and the CURRENT state is returned. A `deadline` (the caller's own
+    timeout) that passes while a process is still indeterminate leaves the run unfinalized, bound or no bound: the wait that
+    would justify "lost" was cut short."""
     p = Paths(root, name)
     try:
         lk = lock_run(p)
@@ -1469,9 +1481,9 @@ def _reconcile(root, name, cfg, forced, reason, expect):
             kill_group(ag["pid"], expect=ag)                  # leader alive OR dead with live descendants; identity re-checked per signal
         lt = (st.get("launch") or {}).get("token")
         if lt:                                                # R01: the agent was spawned but never registered: found ONLY by the recorded launch token
-            rest = kill_token(lt, since=launch_epoch(st), expect=[ag] if ag and ag.get("pid") is not None else ())
+            rest = kill_token(lt, since=launch_epoch(st), expect=[ag] if ag and ag.get("pid") is not None else (), deadline=deadline)
             if rest.indeterminate:
-                if now() <= indeterminate_bound(st):
+                if now() <= indeterminate_bound(st) or (deadline is not None and now() >= deadline):
                     return st, INDETERMINATE                  # may still be the agent mid-exec: leave the run as it is, retry next tick
                 reason = "%s; %d process(es) with an indeterminate environment (pid %s) were still present at the R01 bound and were " \
                          "not signalled (not provably this run's agent)" % (reason, len(rest.indeterminate),
