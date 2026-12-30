@@ -99,11 +99,17 @@ glob metacharacter) is resolved and must lie inside a read root. Patterns withou
 observed no-follow of the real tool; (c) list the directories the components can match and refuse a link that resolves outside the read
 roots. Chosen: (c), with `**` on real directories only. Components may match more names than the tool would (`[..]`, `{}`, extglob match
 every entry; case is ignored; dot names are matched by `*`). Limits: `**` rests on one CLI version's behaviour; matches of the last
-component are not resolved (names only); the tree can change between check and use, and Glob has no executor file list.
+component are not resolved (names only); the tree can change between check and use, and Glob has no executor file list. Only
+directory and link entries count against the bound; files are iterated under the budget alone. A directory the gate (another uid)
+cannot read is skipped only when the mode bits below the read roots deny the agent too; any group or other bit counts as access
+(it may be an ACL mask, and group membership is not trusted to deny), so such a directory parks even if the agent is not in its
+group. ACLs that grant access are only seen through that mask; a literal pattern prefix the gate cannot resolve still parks.
 
 **Non-regular targets (0.25.33).** Options: non-blocking open only; refuse at decision time only. Chosen: both, so a FIFO is refused at
 the check and a swapped-in one cannot block `open_checked`. Limit: a device node swapped in after the check is refused, but the open
-itself may already have had driver side effects.
+itself may already have had driver side effects. An explicit search target of such a type is refused at the check; a search has no
+`open_checked`, so one swapped in afterwards is not covered. Members of a searched directory are not refused by the gate
+(`search_admits` admits regular files only).
 
 **Long dict keys (0.25.33).** Options: show the full redacted key; deny actions with long keys. Chosen: show it; `ACTION_TEXT_MAX`
 still bounds the action. Limit: the approval question is still cut at 1000 characters with a marker; the record field `action` has the
