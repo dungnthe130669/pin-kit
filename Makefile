@@ -1,4 +1,4 @@
-.PHONY: physical stress dist ci release-dry-run rc-report demo-controls bench-mock real-smoke test hygiene e2e e2e-run demo conformance lint install-check adversarial
+.PHONY: physical stress dist ci release-dry-run rc-report demo-controls bench-mock real-smoke test hygiene e2e e2e-run demo conformance lint install-check adversarial speed
 hygiene:
 	python3 scripts/hygiene.py
 
@@ -20,6 +20,12 @@ test: hygiene lint conformance
 
 conformance:
 	python3 bin/kit-conformance
+
+# replay speed of this tree against BASE (git ref or kit directory) on this host; not part of `make test`.
+# The script exits 1 for slower and 2 for no comparison; make reports either as a failure ("Error 1" / "Error 2").
+speed:
+	@test -n "$(BASE)" || { echo "make speed: BASE is missing, use: make speed BASE=<previous main>" >&2; exit 2; }
+	python3 scripts/speed_gate.py --base "$(BASE)"
 
 # fresh venv under /tmp, editable install, every console script --help, then selftests from the INSTALLED copy
 install-check:

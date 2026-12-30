@@ -394,7 +394,8 @@ Exit: `make test`, `make hygiene`, `make adversarial` green on 3.10-3.13 in CI.
   durability syscalls (S9); decisions and all aggregates are identical either way (`tests/test_shadow_dates.py`). The document records `fsync`.
   Benchmark on the synthetic fixtures repeated (`tests/shadow_bench.py`, 12 repetitions = 216 calls x 4 profiles): `--fsync` is an order
   of magnitude slower than `--no-fsync` (target for `--no-fsync` >= 50 calls/s with 4 profiles; re-run the bench on your own host).
-  Real-run throughput is not published.
+  Real-run throughput is not published. A change to replay or gate code is checked with `make speed BASE=<previous main>` on the same host
+  (`scripts/speed_gate.py`: medians of alternating runs, fails above 20% slower); test_23 keeps only a 10 calls/s floor.
 - `--progress-every N` (default 500; 0 = none): one stderr line per profile every N calls,
   `kit-shadow: progress files=F calls=C elapsed=Ss profile=P`; no path, id or text.
 - `coverage` (always present): `files_not_read`, `calls_not_read`, `sessions_not_read` after a budget stop (0 when `complete` is true); window

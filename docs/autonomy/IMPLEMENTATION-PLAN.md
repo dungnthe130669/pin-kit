@@ -2,7 +2,7 @@
 
 Re-ordered after ADVISOR-REVIEW.md section 5: the deterministic safety and audit core (B0-B3) first, needing no model; evidence
 next; anything needing a model only after the deterministic parts can catch its mistakes. Each increment is shippable alone and
-leaves `make test`, `make adversarial` and `make hygiene` green. All thresholds are proposed starting values, tuned in B9.
+leaves `make test`, `make adversarial` and `make hygiene` green (a change to replay or gate code: also `make speed BASE=<previous main>` on the same host). All thresholds are proposed starting values, tuned in B9.
 
 **Cut from v1:** runtime role composition (replaced by parameterized registered roles); self-improve clustering and briefs (a
 weekly KPI table read by a human does the job until there is data); `confidence_below_threshold`; `default_if_unanswered`; the A0
