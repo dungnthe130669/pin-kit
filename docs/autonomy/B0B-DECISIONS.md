@@ -49,7 +49,7 @@ per-goal log lock and before the decision record is written**, with `{status: co
   idempotency key no longer allows (a new question).
 - If the state store cannot be written, nothing is logged and the result is `gate_error` (fail closed: the approval may be lost,
   never reused). Atomic across processes only once B5 persists gate state under the same lock (NOT verified now: `state` is an
-  in-process mapping).
+  in-process mapping). Since 0.25.34: B5-DECISIONS.md D1.
 
 `idempotency_key` is a top-level call field, not an argument, and is not part of the fingerprint.
 

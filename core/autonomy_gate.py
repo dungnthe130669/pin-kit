@@ -24,25 +24,33 @@ Order inside decide (docs/autonomy/ESCALATION.md, B0B-DECISIONS.md D1):
   5. otherwise allow `within_policy` (a gate entry never matters for an action that needs no approval)
 The fingerprint is the sha256 of the execution descriptor (tool class, args, the whole canonical ctx, cwd, policy revision, input content), so a
 registry edit, another cwd or a changed script never matches an old approval. Any exception anywhere in gate(), including the gate-state
-update, -> park `gate_error` (FAIL CLOSED). This is the opposite of the host-safety hooks (P2 fail-open): a hook must never block the host,
+update, -> park `gate_error` (FAIL CLOSED). Gate state is either a mapping the caller keeps, or `state=PERSISTED` (B5,
+docs/autonomy/B5-DECISIONS.md): then it is the replay of the goal's verified decision log, read and appended under the per-goal lock, so it
+survives a restart and N processes spend one approval once; answer() and record_receipt_persisted() are its only other writers. This is the opposite of the host-safety hooks (P2 fail-open): a hook must never block the host,
 the autonomy gate must never let an unclassified action through."""
 import datetime
 import hashlib
 import json
 import os
 
-from core import autonomy_check, autonomy_codes as codes, autonomy_policy as pol, decision_log, evidence_store
+from core import autonomy_check, autonomy_codes as codes, autonomy_policy as pol, decision_log, evidence_store, safety
 
 _COND_OF = {c: cond for cond, cs in codes.CONDITION_CODES.items() for c in cs}
 QUESTION_MAX = 1000
 QUESTION_NAMES_MAX = 500     # argument names (header names) of one action, as the question shows them; more -> deny action_too_large
 _MISSING = object()
+PERSISTED = object()            # gate(state=PERSISTED): the state is the replay of the decision log, not a mapping (B5)
+ANSWERS = ("approve", "reject")
+RECEIPT_MAX = 400               # characters; the decision record's reason holds the whole receipt, never a cut one
+_RECEIPT = "execution receipt: "
 ESCALATION_IDS_MAX = 64         # escalation.schema.json evidence_ids maxItems (H1C-DECISIONS.md C5 #6: checked before the put)
 
 
 def _result(code, rule_id=None, fp=None, caps=(), action=None, execution_id=None, consume=False, inputs=(), excludes=(),
             search_targets=(), search_reals=(), exclude_counts=None):
-    return {"inputs": list(inputs), "excludes": list(excludes), "partial": bool(excludes), "search_targets": list(search_targets),
+    human = _COND_OF.get(code) == "rule_hit" or code == "gate_open"
+    return {"wait_kind": "human_gate" if human else None,
+            "inputs": list(inputs), "excludes": list(excludes), "partial": bool(excludes), "search_targets": list(search_targets),
             "search_reals": list(search_reals), "exclude_counts": dict(exclude_counts or {}),
             "outcome": codes.OUTCOME_OF[code], "escalate": code in _COND_OF, "condition": _COND_OF.get(code), "reason_code": code,
             "rule_id": rule_id, "fingerprint": fp, "capabilities": sorted(caps), "action": action, "execution_id": execution_id,
@@ -177,12 +185,16 @@ def escalation_record(d, goal_id, item_id, escalation_id, now, evidence_ids=(), 
     if cites_action and not (isinstance(action_evidence_id, str) and evidence_store.ID_RX.match(action_evidence_id)):
         raise ValueError("an escalation on a tool call cites its stored action descriptor (action_evidence_id)")
     ev = list(dict.fromkeys(list(evidence_ids) + ([action_evidence_id] if cites_action else [])))
-    return {"escalation_id": escalation_id, "goal_id": goal_id, "item_id": item_id, "action_fingerprint": d["fingerprint"],
+    state = "waiting_on_human" if d["condition"] == "rule_hit" else "parked" if d["outcome"] == "park" else "running"
+    rec = {"escalation_id": escalation_id, "goal_id": goal_id, "item_id": item_id, "action_fingerprint": d["fingerprint"],
             "action": d["action"], "execution_id": d["execution_id"],
             "escalate": d["escalate"], "condition": d["condition"], "reason_code": d["reason_code"], "rule_id": d["rule_id"],
             "evidence_ids": ev, "question": _question(d, item_id) if d["escalate"] else None,
-            "status": "open" if d["escalate"] else "closed", "item_state": "parked" if d["outcome"] == "park" else "running",
+            "status": "open" if d["escalate"] else "closed", "item_state": state,
             "created_at": now}
+    if d["escalate"] or d["reason_code"] == "human_approved":      # B5: the two records that change gate state carry the set
+        rec["capabilities"] = list(d["capabilities"])
+    return rec
 
 
 _OPTIONS = {"allow": "run the call as requested", "deny": "refuse the call; the planner replans without it",
@@ -235,11 +247,143 @@ def store_errors(store, agent):
     return errs
 
 
+def state_errors(log_dir, anchor, goal_id, agent):
+    """B5: -> errors ([] = usable) for the files that hold persisted gate state. The log and checkpoint directories are created when
+    missing, must be given by their real path, and neither they nor the goal's files may be replaceable by the agent identity (the
+    deployment check's rule, autonomy_policy._agent_can_replace). Nothing here detects a writer running as the gate's own uid."""
+    ag = pol._agent(agent)
+    if ag is None:
+        return ["agent identity missing or malformed"]
+    cp_dir = anchor.dir
+    for d in (log_dir, cp_dir):
+        safety.makedirs_durable(d)
+        if os.path.realpath(d) != d:
+            return ["gate state path passes through a symlink (give its real path)"]
+    files = [os.path.join(log_dir, goal_id + x) for x in (".jsonl", ".escalations.jsonl", ".jsonl.lock")]
+    files.append(os.path.join(cp_dir, goal_id + ".checkpoint.json"))
+    errs = []
+    for p in [log_dir, cp_dir] + [f for f in files if os.path.lexists(f)]:
+        if os.path.islink(p) or pol._agent_can_replace(p, ag[0], ag[1]):
+            errs.append("gate state writable by the agent or linked (%s)" % os.path.basename(p))
+    return errs
+
+
+def _replay(log_dir, goal_id):
+    """The gate state of one goal from its decision log, as the mapping decide() reads. Call ONLY under the goal's lock and after
+    decision_log.verify returned no error. An answer or a receipt that does not fit the state at its position raises ValueError."""
+    escs = {e["escalation_id"]: e for e in decision_log.read_escalations(log_dir, goal_id)}
+    state = {}
+
+    def put(fp, entry, e):
+        if "capabilities" in e:          # absent only in records older than B5: an unknown set, which decide() voids
+            entry["capabilities"] = e["capabilities"]
+        state[(goal_id, fp)] = entry
+
+    for r in decision_log.read(log_dir, goal_id):
+        if r["kind"] == "gate":
+            e = escs[r["gate_decision_id"]]
+            fp = e["action_fingerprint"]
+            if e["escalate"] and fp:
+                put(fp, {"status": "open", "escalation_id": e["escalation_id"]}, e)
+            elif e["reason_code"] == "human_approved" and e["execution_id"] == e["escalation_id"]:
+                put(fp, {"status": "consumed", "answer": "approve", "execution_id": e["execution_id"], "receipt": None}, e)
+        elif r["kind"] == "answer":
+            e = escs.get(r["gate_decision_id"]) or {}
+            st = state.get((goal_id, e.get("action_fingerprint"))) or {}
+            if st.get("status") != "open" or st.get("escalation_id") != r["gate_decision_id"]:
+                raise ValueError("an answer in the log does not answer the question open at that point")
+            put(e["action_fingerprint"], {"status": "answered", "answer": r["chosen"], "escalation_id": r["gate_decision_id"]}, e)
+        elif r["kind"] == "receipt":
+            key = next((k for k, st in state.items() if st.get("status") == "consumed" and st["execution_id"] == r["gate_decision_id"]), None)
+            if key is None or state[key]["receipt"] is not None or not r["reason"].startswith(_RECEIPT):
+                raise ValueError("a receipt in the log does not close an open execution")
+            state[key] = dict(state[key], receipt=r["reason"][len(_RECEIPT):])
+    return state
+
+
+def _verified_state(log_dir, goal_id, anchor, evidence):
+    """-> the replayed state; the caller holds the goal's lock. ValueError when the history does not verify."""
+    errs = decision_log.verify(log_dir, goal_id, anchor=anchor, resolver=evidence)
+    if errs:
+        raise ValueError("decision log history does not verify (%d error(s))" % len(errs))
+    return _replay(log_dir, goal_id)
+
+
+def load_state(goal_id, *, log_dir, anchor, evidence):
+    """The persisted gate state {(goal_id, fingerprint): entry}. Raises ValueError (or OSError) when it cannot be trusted or read."""
+    safety.makedirs_durable(log_dir)
+    with decision_log.lock(log_dir, goal_id):
+        decision_log.recover(log_dir, goal_id, anchor)        # an append cut off by a crash is finished or dropped, as the next write would
+        return _verified_state(log_dir, goal_id, anchor, evidence)
+
+
+def open_questions(goal_id, *, log_dir, anchor, evidence):
+    """The escalation records still waiting for an answer, oldest first."""
+    open_ids = {st["escalation_id"] for st in load_state(goal_id, log_dir=log_dir, anchor=anchor, evidence=evidence).values() if st["status"] == "open"}
+    return [e for e in decision_log.read_escalations(log_dir, goal_id) if e["escalation_id"] in open_ids]
+
+
+def _state_record(goal_id, step_id, kind, options, chosen, reason, decided_by, gate_id, now):
+    return {"goal_id": goal_id, "step_id": step_id, "kind": kind, "chosen": chosen, "reason": reason, "evidence_ids": [],
+            "options": [{"option_id": o, "summary": s, "reversible": rv, "est_cost": None, "evidence_ids": []} for o, s, rv in options],
+            "decided_by": decided_by, "gate_decision_id": gate_id, "model_tier": None,
+            "created_at": now or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def _append_state(goal_id, make, log_dir, anchor, evidence, agent):
+    """Append one answer/receipt record: make(state, escalations_by_id) -> body, computed under the lock from the verified log."""
+    if store_errors(evidence, agent) or state_errors(log_dir, anchor, goal_id, agent):
+        raise ValueError("gate state or evidence store unusable")
+
+    def build(prev, seq):  # append() has verified the history under the lock before it calls this
+        escs = {e["escalation_id"]: e for e in decision_log.read_escalations(log_dir, goal_id)}
+        return make(_replay(log_dir, goal_id), escs)
+    return decision_log.append(log_dir, goal_id, build, anchor, resolver=evidence)
+
+
+def answer(goal_id, escalation_id, answer, *, log_dir, anchor, evidence, agent, now=None):
+    """A human's answer to ONE open question, by its id. `answer` is exactly the string "approve" or "reject": no other text, however
+    it is worded, answers anything. -> the appended `kind: answer` record; ValueError (nothing written) when the question is not the
+    one open for its fingerprint (unknown, answered, consumed or superseded). This function is the human side: no gated tool call
+    reaches it (docs/autonomy/B5-DECISIONS.md D4); it does not authenticate its caller."""
+    if not (type(answer) is str and answer in ANSWERS):
+        raise ValueError('an answer is exactly "approve" or "reject"')
+
+    def make(state, escs):
+        e = escs.get(escalation_id) or {}
+        st = state.get((goal_id, e.get("action_fingerprint"))) or {}
+        if not (e.get("escalate") and e.get("condition") == "rule_hit" and st.get("status") == "open"
+                and st.get("escalation_id") == escalation_id):
+            raise ValueError("no open question with this id")
+        return _state_record(goal_id, e["item_id"].split("/", 1)[1], "answer",
+                             (("approve", "run this exact action once", False), ("reject", "refuse this exact action", True)), answer,
+                             # trunc-ok: a display prefix; the answer is bound by gate_decision_id
+                             "human answer to %s (fingerprint %s)" % (escalation_id, e["action_fingerprint"][:12]), "human",
+                             escalation_id, now)
+    return _append_state(goal_id, make, log_dir, anchor, evidence, agent)
+
+
+def record_receipt_persisted(goal_id, execution_id, receipt, *, log_dir, anchor, evidence, agent, now=None):
+    """record_receipt() for persisted state: -> the appended `kind: receipt` record; ValueError (nothing written) otherwise."""
+    if not (isinstance(receipt, str) and receipt and len(receipt) <= RECEIPT_MAX):
+        raise ValueError("receipt must be a non-empty string of at most %d characters" % RECEIPT_MAX)
+
+    def make(state, escs):
+        if not any(st.get("status") == "consumed" and st["execution_id"] == execution_id and st["receipt"] is None
+                   for st in state.values()):
+            raise ValueError("no open execution with this execution id")
+        return _state_record(goal_id, escs[execution_id]["item_id"].split("/", 1)[1], "receipt",
+                             (("done", "the approved execution completed", True),), "done", _RECEIPT + receipt, "rule", execution_id, now)
+    return _append_state(goal_id, make, log_dir, anchor, evidence, agent)
+
+
 def gate(call, *, step_id, grants, registry, state, log_dir, anchor, ctx, now=None, evidence_ids=(), evidence=None):
     """decide() + write, all fail-closed: under the per-goal log lock the decision is computed, the gate state is updated (an escalation
     opens the (goal, fingerprint) entry; an approval is consumed and bound to this record's escalation id = execution_id), an escalation's
     action descriptor is stored in the evidence store, then one escalation record and one `kind: gate` decision record are appended and the
     external checkpoint advanced.
+    `state` is a mapping the caller keeps, or PERSISTED (B5): the state is then replayed from the verified log inside the lock, and the
+    record appended here IS the state change; the log and checkpoint files must pass state_errors().
     `evidence` (REQUIRED, H1-DECISIONS.md D1): the evidence_store.Store of the goal. Its root becomes ctx.roots.evidence (a protected
     resource, D4); it must not be replaceable by ctx.agent (D5); every id the records cite (the caller's `evidence_ids` and the stored
     action descriptor) must resolve in it at write time, else nothing is written.
@@ -252,9 +396,13 @@ def gate(call, *, step_id, grants, registry, state, log_dir, anchor, ctx, now=No
         if store_errors(evidence, ctx.get("agent")):
             raise ValueError("evidence store unusable")
         lctx = dict(ctx, roots=dict(ctx["roots"], log=log_dir, checkpoint=anchor.dir, evidence=evidence.root))
+        persisted = state is PERSISTED
+        if persisted and not (isinstance(goal, str) and decision_log.GOAL_RX.match(goal)
+                              and not state_errors(log_dir, anchor, goal, ctx.get("agent"))):
+            raise ValueError("persisted gate state unusable")
 
         def build(prev, seq):
-            d = decide(call, grants, registry, state, lctx)
+            d = decide(call, grants, registry, _replay(log_dir, goal) if persisted else state, lctx)
             esc_id = "esc-" + hashlib.sha256(("%s|%d|%s" % (goal, seq, prev or "")).encode()).hexdigest()[:16]
             key = (goal, d["fingerprint"])
             if d["consume"]:
@@ -271,7 +419,7 @@ def gate(call, *, step_id, grants, registry, state, log_dir, anchor, ctx, now=No
             esc = escalation_record(d, goal, item_id, esc_id, now, evidence_ids, action_evidence_id=desc_id)
             if autonomy_check.escalation_errors(esc, registry):
                 raise ValueError("gate produced an invalid escalation record")
-            if d["consume"] or d["escalate"]:
+            if not persisted and (d["consume"] or d["escalate"]):
                 made["key"], made["prior"] = key, state.get(key, _MISSING)
                 state[key] = ({"status": "consumed", "answer": "approve", "execution_id": esc_id, "receipt": None,
                                "capabilities": list(d["capabilities"])} if d["consume"]

@@ -70,6 +70,18 @@ class Schema(unittest.TestCase):
                     rec(options=rec()["options"] + [dict(rec()["options"][0])])):     # duplicate option id
             self.assertNotEqual(dl.record_errors(bad), [], bad)
 
+    def test_answer_and_receipt_kind_cross_field(self):
+        opt = lambda o: {"option_id": o, "summary": o, "reversible": True, "est_cost": None, "evidence_ids": []}
+        ans = dict(kind="answer", gate_decision_id="esc-1", options=[opt("approve"), opt("reject")], chosen="approve", decided_by="human",
+                   model_tier=None)
+        rct = dict(kind="receipt", gate_decision_id="esc-1", options=[opt("done")], chosen="done", decided_by="rule", model_tier=None)
+        self.assertEqual(dl.record_errors(rec(**ans)), [])
+        self.assertEqual(dl.record_errors(rec(**rct)), [])
+        for bad in (dict(ans, decided_by="rule"), dict(ans, gate_record_sha256="a" * 64), dict(ans, gate_decision_id=None),
+                    dict(ans, options=[opt("approve")]), dict(rct, chosen="approve", options=[opt("approve")]), dict(rct, decided_by="human"),
+                    dict(rct, gate_decision_id=None), dict(kind="plan", decided_by="human", model_tier=None)):
+            self.assertNotEqual(dl.record_errors(rec(**bad)), [], bad)
+
 
 class Chain(unittest.TestCase):
     def setUp(self):

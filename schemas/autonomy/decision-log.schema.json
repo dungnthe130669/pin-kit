@@ -8,7 +8,7 @@
     "decision_id": {"type": "string", "pattern": "^dec-[a-z0-9-]+(?!\\n)$"},
     "goal_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}(?!\\n)$"},
     "step_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}(?!\\n)$"},
-    "kind": {"type": "string", "enum": ["plan", "role", "tier", "default", "gate", "verify"]},
+    "kind": {"type": "string", "enum": ["plan", "role", "tier", "default", "gate", "verify", "answer", "receipt"]},
     "options": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["option_id", "summary", "reversible", "est_cost", "evidence_ids"], "properties": {"option_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}(?!\\n)$"}, "summary": {"type": "string", "pattern": "[^ \\t\\n\\r\\f\\v]", "maxLength": 200}, "reversible": {"type": "boolean"}, "est_cost": {"type": ["number", "null"], "minimum": 0}, "evidence_ids": {"type": "array", "maxItems": 64, "items": {"type": "string", "pattern": "^ev-[0-9a-f]{16}(?!\\n)$"}}}}},
     "chosen": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}(?!\\n)$"},
     "reason": {"type": "string", "pattern": "[^ \\t\\n\\r\\f\\v]", "maxLength": 500},

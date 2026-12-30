@@ -10,6 +10,7 @@
     "item_id": {"type": "string", "pattern": "[^ \\t\\n\\r\\f\\v]", "maxLength": 200},
     "action_fingerprint": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}(?!\\n)$"},
     "action": {"type": ["object", "null"]},
+    "capabilities": {"type": "array", "maxItems": 64, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*(?!\\n)$"}},
     "execution_id": {"type": ["string", "null"], "pattern": "^esc-[a-z0-9-]+(?!\\n)$"},
     "escalate": {"type": "boolean"},
     "condition": {"type": ["string", "null"], "enum": ["rule_hit", "budget_exceeded", "repeated_failure", "evidence_gap_unresolvable", "conflicting_sources", "no_safe_plan", null]},

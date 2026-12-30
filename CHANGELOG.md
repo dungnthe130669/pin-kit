@@ -2,6 +2,15 @@
 
 > `<private-sha>` / `<private-ci-run>` mark a commit / CI run of the project's private history (not reproducible here).
 
+## 0.25.34
+Autonomy gate: parked questions and answers survive a restart, and one approval is spent once across processes. **New opt-in gate mode (`state=PERSISTED`); no registry change (`policy_revision` unchanged).**
+- **Persisted gate state** is the replay of the goal's verified decision log, read and appended under the per-goal lock (docs/autonomy/B5-DECISIONS.md). A caller that passes its own mapping behaves as before.
+- **`answer()`** records a human's `approve` or `reject` for one open question, by its escalation id; any other text, and a superseded or closed id, is refused. **`record_receipt_persisted()`** closes a consumed approval. **`open_questions()`** and **`load_state()`** read the state.
+- **Records:** decision log kinds `answer` and `receipt`; escalation records carry `capabilities` when they open a question or consume an approval; a question waiting for a human has `item_state: waiting_on_human`, and the decision has `wait_kind: human_gate`. A log that holds the new records is refused by 0.25.33 and earlier (no downgrade path).
+- **Fail closed:** an unreadable, unwritable, corrupt or detectably tampered log or checkpoint, and state files the agent identity could replace, give `gate_error`. A consistent rewrite or rollback of log plus checkpoint by the gate's own uid is **not** detected.
+- **Not built:** a human-facing answer command, goal-level `waiting_on_human` and wait time (B7); the gate is still not wired into a runner.
+- **Tests:** `tests/test_b5_park_answer.py`, written first; before the change 24 of the 34 tests of the two new or extended modules failed or errored.
+
 ## 0.25.33
 Autonomy gate: Glob wildcard over links, non-regular files, long header names. **Gate change, stricter only; no registry change (`policy_revision` unchanged).**
 - **Glob patterns that leave the read roots through a link are refused.** Before, only the literal prefix of a `pattern` was resolved, so `*/*.json` or `l?nk/*.json` over a directory link pointing outside was allowed with `search_workdir`. Now the directory components after the literal prefix are walked, and a match whose resolved directory is outside the read roots gives `read_outside_roots`. A wildcard component is treated as following links; `**` enters real directories only (observed Claude Code 2.1.358 behaviour). The last component is not resolved. Brace alternatives are each checked. A backslash is checked both as an ordinary name character (never a separator for the walk) and as an escape. A `[...]` class is matched against names (both cases); a class that is not modelled exactly (`[^...]`, POSIX classes, escapes inside, unclosed) and extglob match every entry. Ordinary patterns, absolute ones inside the workdir included, keep their decision over trees with no such link, within the bounds below and with every directory either readable by the gate or closed to the agent.

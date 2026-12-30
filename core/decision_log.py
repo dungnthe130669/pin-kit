@@ -12,6 +12,7 @@ writer's reach; on a single uid that is enforced by the gate (protected resource
 history (H1-DECISIONS.md D3). Since H1b every appended record carries `evidence_binding` (the store's index head and the full content
 hash of every cited id): only bound records must resolve, records written before that epoch (pre-H1 pseudo ids) are verified for chain,
 schema, sidecar and anchor only, and an unbound record after a bound one is an error (H1B-DECISIONS.md B1, B3)."""
+import contextlib
 import copy
 import fcntl
 import glob
@@ -23,7 +24,8 @@ import re
 from core import autonomy_codes, evidence_store, safety, schema_check
 
 GOAL_RX = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
-KINDS = ("plan", "role", "tier", "default", "gate", "verify")
+KINDS = ("plan", "role", "tier", "default", "gate", "verify", "answer", "receipt")
+_LINKED = ("gate", "answer", "receipt")          # the kinds that name a gate decision (gate_decision_id)
 
 
 def canonical(rec):
@@ -66,8 +68,17 @@ def record_errors(r):
         errs.append("chosen must be one of the proposed option ids")
     if (r["decided_by"] == "model") != (r["model_tier"] is not None):
         errs.append("model_tier is set exactly when decided_by is model")
-    if (r["kind"] == "gate") != (r["gate_decision_id"] is not None) or (r["kind"] == "gate") != (r["gate_record_sha256"] is not None):
-        errs.append("gate_decision_id and gate_record_sha256 are set exactly for kind gate")
+    if (r["kind"] in _LINKED) != (r["gate_decision_id"] is not None):
+        errs.append("gate_decision_id is set exactly for kind gate, answer and receipt")
+    if (r["kind"] == "gate") != (r["gate_record_sha256"] is not None):
+        errs.append("gate_record_sha256 is set exactly for kind gate")
+    # B5: the two records that change gate state; only an answer is a human's
+    if (r["kind"] == "answer") != (r["decided_by"] == "human") and r["kind"] in ("answer", "receipt", "plan", "gate"):
+        errs.append("decided_by human belongs to kind answer, and an answer is always human")
+    if r["kind"] == "answer" and set(ids) != {"approve", "reject"}:
+        errs.append("an answer offers exactly approve and reject")
+    if r["kind"] == "receipt" and (ids != ["done"] or r["decided_by"] != "rule"):
+        errs.append("a receipt offers exactly done, decided_by rule")
     return errs
 
 
@@ -182,6 +193,22 @@ def cited_ids(rec, esc=None):
     return list(dict.fromkeys(i if isinstance(i, str) else repr(i) for i in ids))
 
 
+@contextlib.contextmanager
+def lock(d, goal_id):
+    """The per-goal exclusive lock every append takes; a reader of gate state takes it too (no half-written append)."""
+    path, _ = _paths(d, goal_id)
+    with open(path + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        yield
+
+
+def recover(d, goal_id, anchor):
+    """Finish or roll back an interrupted append, as append() does first. Call ONLY under lock()."""
+    path, esc_path = _paths(d, goal_id)
+    _check_anchor(d, anchor)
+    _recover(d, goal_id, anchor, path, esc_path)
+
+
 def append(d, goal_id, build, anchor, resolver=None):
     """Append one record. build(prev_sha256, seq) -> body (record without decision_id/prev_sha256), or (body, escalation_record) for a gate
     decision. Ids are derived from the chain inside the lock. The whole existing history is verified (chain, sidecars, checkpoint, and
@@ -192,8 +219,7 @@ def append(d, goal_id, build, anchor, resolver=None):
     _check_anchor(d, anchor)
     _check_resolver(resolver)
     safety.makedirs_durable(d)
-    with open(path + ".lock", "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with lock(d, goal_id):
         _recover(d, goal_id, anchor, path, esc_path)
         errs = verify(d, goal_id, anchor=anchor, resolver=resolver)
         if errs:
@@ -217,7 +243,7 @@ def append(d, goal_id, build, anchor, resolver=None):
         errs = record_errors(rec)
         if errs:
             raise ValueError("invalid decision record: %d error(s)" % len(errs))
-        if (esc is None) != (rec["gate_decision_id"] is None) or (esc is not None and esc.get("escalation_id") != rec["gate_decision_id"]):
+        if (esc is not None) != (rec["kind"] == "gate") or (esc is not None and esc.get("escalation_id") != rec["gate_decision_id"]):
             raise ValueError("a gate decision is appended together with its escalation record")
         if esc is not None and _sidecar_errors(esc, rec, goal_id):
             raise ValueError("escalation record does not match its decision")
@@ -286,7 +312,7 @@ def verify(d, goal_id, anchor=None, resolver=None):
     recs, escs = [_loads(x) for x in lines], [_loads(x) for x in esc_lines]
     esc_of = {e.get("escalation_id"): e for e in escs if isinstance(e, dict) and isinstance(e.get("escalation_id"), str)}
     epoch = next((i for i, r in enumerate(recs) if isinstance(r, dict) and "evidence_binding" in r), None)
-    bound = [(i, cited_ids(r, esc_of.get(r.get("gate_decision_id"))),
+    bound = [(i, cited_ids(r, esc_of.get(r.get("gate_decision_id")) if r.get("kind") == "gate" else None),
               r.get("evidence_binding") if epoch is not None and i >= epoch else evidence_store.PRE_EPOCH)
              for i, r in enumerate(recs) if isinstance(r, dict)]     # H1c C4: pre-epoch records resolve the ids the index holds
     bad = _bad_ids(resolver, bound)
@@ -315,7 +341,7 @@ def verify(d, goal_id, anchor=None, resolver=None):
             errs.append("line %d: no evidence binding after the epoch (line %d is bound)" % (i + 1, epoch + 1))
         if bad and i in bad:
             errs.append("line %d: %s" % (i + 1, bad[i]))
-        if r.get("gate_decision_id"):
+        if r.get("kind") == "gate" and r.get("gate_decision_id"):
             if r["gate_decision_id"] in gates:
                 errs.append("line %d: duplicate gate_decision_id" % (i + 1))
             gates[r["gate_decision_id"]] = r

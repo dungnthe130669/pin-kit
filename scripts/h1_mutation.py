@@ -97,7 +97,7 @@ M = {
                                    "fd = os.open(self.index, os.O_RDONLY | os.O_NONBLOCK)")],
     "o11_descriptor_cap_off_by_one": [(E, "if len(data) > DESCRIPTOR_MAX:", "if len(data) >= DESCRIPTOR_MAX:")],
     "o12_escalation_line_binding_errors_dropped": [(L, "if bad and gate_line.get(eid, -1) in bad:", "if False:")],
-    "o13_verify_binds_without_escalation_ids": [(L, '    bound = [(i, cited_ids(r, esc_of.get(r.get("gate_decision_id"))),\n',
+    "o13_verify_binds_without_escalation_ids": [(L, '    bound = [(i, cited_ids(r, esc_of.get(r.get("gate_decision_id")) if r.get("kind") == "gate" else None),\n',
                                                  "    bound = [(i, cited_ids(r),\n")],
     "o14_index_canonical_check_dropped": [(E, "if _canonical(r).encode() != ln:", "if False:")],
     "o15_index_one_kind_check_dropped": [(E, 'if it is not None and (it["kind"], it["content_sha256"], it["size"]) != (r["kind"], r["content_sha256"], r["size"]):',

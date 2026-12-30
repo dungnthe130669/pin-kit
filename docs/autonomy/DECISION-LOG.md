@@ -9,13 +9,13 @@ rejected alternatives and the outcome, and every outcome can be traced back to t
 |-------|------|
 | `decision_id` | `dec-<16 hex>`, derived by the writer from the chain position (never model-supplied) |
 | `goal_id`, `step_id` | the goal (also the file name, `^[a-z0-9][a-z0-9-]{0,63}$`) and the plan step |
-| `kind` | `plan | role | tier | default | gate | verify` |
+| `kind` | `plan | role | tier | default | gate | verify | answer | receipt` |
 | `options` | >= 1 `{option_id, summary, reversible, est_cost (number|null), evidence_ids}`; option ids unique |
 | `chosen` | one of the option ids. **Rejected alternatives** = `options` minus `chosen` |
 | `reason` | non-blank, <= 500 chars |
 | `evidence_ids` | ids the decision relies on (resolved against the evidence store from B4 on) |
-| `decided_by` | `rule | model | human`; `model_tier` is set exactly when `decided_by == model` |
-| `gate_decision_id` | set exactly for `kind: gate`: the `escalation_id` of the gate record |
+| `decided_by` | `rule | model | human`; `model_tier` is set exactly when `decided_by == model`; `answer` is always `human`, `receipt` always `rule` |
+| `gate_decision_id` | set exactly for `kind: gate`, `answer`, `receipt`: the `escalation_id` of the gate record it is about |
 | `gate_record_sha256` | set exactly for `kind: gate`: sha256 of the escalation line, so the sidecar is authenticated by the chain |
 | `created_at` | UTC `YYYY-MM-DDTHH:MM:SSZ` |
 | `prev_sha256` | sha256 of the previous line's exact bytes; null on the first line |
@@ -52,6 +52,9 @@ protected by the gate (a protected resource: writes are `permission_edit`, raw s
 helper behind the same `read/prepare/commit` interface is the stronger option (designed, UNVERIFIED, not built).
 
 ## The gate writes it
+
+Since B5 the log also holds the persisted gate state: `answer` records (options exactly `approve`, `reject`) and `receipt` records
+(option `done`), written by `gate.answer` and `gate.record_receipt_persisted`; neither has an escalation line (B5-DECISIONS.md).
 
 `core/autonomy_gate.gate()` writes one escalation record (with the persisted action descriptor `action`) and one `kind: gate,
 decided_by: rule` decision record per call, with options

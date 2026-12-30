@@ -75,8 +75,8 @@ shadow-mode data in B9. Removed in B0: `confidence_below_threshold` (dead: irrev
   it; "keep going", "yes" or silence change nothing.
 - **An approval carries its capability set** (B0F F3). `gate()` stores `capabilities` when it opens the question and when it
   consumes the approval; an answered or consumed entry counts only while the set computed now is equal, otherwise it is void and the
-  action is asked again (a link count or another unhashed fact changed the classification). Whatever records the human's answer (B5)
-  must keep the open entry's `capabilities`; an entry without it is void.
+  action is asked again (a link count or another unhashed fact changed the classification). The answer (B5, `gate.answer`) keeps
+  the open entry's `capabilities`; an entry without it is void.
 - **Credentials by type first** (B0F F2). For read/search, a file outside the reviewed `safe_types` (source/doc extensions and plain
   names) is credential-sensitive whatever its content: config-like files (`*.json`, `*.yaml`, `*.toml`, `*.ini`, `*.env*`, dotfiles,
   extension-less files, ...) need the `credentials` grant. Content scanning (regexes, bounded JSON/dotenv/INI/YAML parsers over the
@@ -101,12 +101,13 @@ shadow-mode data in B9. Removed in B0: `confidence_below_threshold` (dead: irrev
     into every fingerprint (`local_policy`), and a malformed file parks `gate_error`.
 - **A reject stands; a stale open question is re-asked once** (B0G #9, #10). On a capability-set change, an approval is void, while a
   reject still holds for a superset (or an unknown stored set). An OPEN entry with another set is re-opened with the new set and a
-  new escalation id. B5 must refuse an answer that names a superseded escalation id.
+  new escalation id. `gate.answer` refuses an answer that names a superseded escalation id.
 - **One approval = one execution.** `gate()` consumes the approval under the log lock before the record is written and returns
   `execution_id`; the same call again is a new question unless it carries `idempotency_key == execution_id` and no receipt
   (`record_receipt`) exists. The executor must use `execution_id` as its idempotency key (executor contract, NOT verified).
 - **Fails CLOSED:** any exception anywhere in `gate()` (decision, gate-state update, log append, checkpoint) is a park
-  (`gate_error`), and a state entry changed before a failed write is restored. This is deliberately the opposite of the host-safety
+  (`gate_error`), and a state entry changed before a failed write is restored
+  (persisted state: the log record is the change, B5-DECISIONS.md D1). This is deliberately the opposite of the host-safety
   hooks, which keep P2 **fail-open** (a hook must never block the host; the autonomy gate must never let an unclassified action
   through). The hook adapter (B7) must treat any unexpected exception or non-zero exit of the gate as deny.
 
@@ -134,9 +135,12 @@ for an agent: a human applies it.
 - One question per (goal, fingerprint), never per step or per timer.
 - Nag-rate and the other targets: KPI.md.
 
-## Unanswered escalation (lifecycle detail lands in B5)
+## Unanswered escalation (lifecycle: B5-DECISIONS.md)
 
-1. Item state `parked`, status `open`, asked once.
+With `state=PERSISTED` the question survives a restart; only `gate.answer` with its exact escalation id and `approve` or `reject`
+closes it. Items 3 and the recording of wait time in 5 are the goal loop's (B7), not built.
+
+1. Item state `waiting_on_human`, status `open`, asked once (a repeat is recorded `parked`).
 2. Independent work continues; dependent steps wait, never skipped or guessed.
 3. A parked item that blocks the goal's last step makes the goal `waiting_on_human` (reported, not retried).
 4. No answer is never yes, never no, and never a reason to stop escalating future real hits.

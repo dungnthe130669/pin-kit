@@ -100,9 +100,9 @@ start-up and show its errors; a deployment that fails it cannot be used, by desi
 - `core/data/capabilities.json` and `schemas/` are read from the installation (D1). A registry passed in from elsewhere must come from an
   equally protected location. Any registry edit changes the policy revision and voids every approval, but it cannot stop a writer who
   owns the file.
-- Gate state (approvals) is an in-process mapping until B5 persists it (AUT-03, AUT-09). Whatever stores it must be writable only by
-  the gate's uid and must keep each entry's `capabilities` (B0F F3). It must also refuse an answer that names a superseded escalation
-  id (B0G #10).
+- Persisted gate state (`state=PERSISTED`, B5-DECISIONS.md) is the decision log. The log and checkpoint directories must be writable
+  only by the gate's uid and given by their real path; the gate refuses them (`gate_error`) when the agent identity could replace
+  them. `answer()` does not authenticate its caller, so run nothing under the gate's uid that the agent can steer.
 - **Per-repository safe types** (B0G #1 c, B0H #4): `credential-safe-types.json` at the top of an `agent_config` root. That root must be
   writable only by a human, because the gate already treats every write under it as `permission_edit`. The gate now checks this: a
   file that the agent uid could rewrite or swap (the file, its root or an ancestor writable by the agent, host gids included) parks
