@@ -97,8 +97,10 @@ glob metacharacter) is resolved and must lie inside a read root. Patterns withou
 
 **Glob wildcard over a link (0.25.33).** Options: (a) refuse every wildcard directory component (refuses `src/*/*.py`); (b) rely on the
 observed no-follow of the real tool; (c) list the directories the components can match and refuse a link that resolves outside the read
-roots. Chosen: (c), with `**` on real directories only. Components may match more names than the tool would (`[..]`, `{}`, extglob match
-every entry; case is ignored; dot names are matched by `*`). Limits: `**` rests on one CLI version's behaviour; matches of the last
+roots. Chosen: (c), with `**` on real directories only. Components may match more names than the tool would (extglob, `{}` left after
+expansion and a class that is not modelled exactly, such as `[^..]` or `[[:alpha:]]`, match every entry; case is ignored, so `[!l]`
+also matches `l`; dot names are matched by `*`; `?` or a class matches any non-ASCII name, since an engine may match bytes). A
+backslash is read both as a name character and as an escape, never as a separator for the walk. Limits: `**` rests on one CLI version's behaviour; matches of the last
 component are not resolved (names only); the tree can change between check and use, and Glob has no executor file list. Only
 directory and link entries count against the bound; files are iterated under the budget alone. A directory the gate (another uid)
 cannot read is skipped only when the mode bits below the read roots deny the agent too; any group or other bit counts as access
@@ -111,9 +113,10 @@ itself may already have had driver side effects. An explicit search target of su
 `open_checked`, so one swapped in afterwards is not covered. Members of a searched directory are not refused by the gate
 (`search_admits` admits regular files only).
 
-**Long dict keys (0.25.33).** Options: show the full redacted key; deny actions with long keys. Chosen: show it; `ACTION_TEXT_MAX`
-still bounds the action. Limit: the approval question is still cut at 1000 characters with a marker; the record field `action` has the
-whole key.
+**Long dict keys (0.25.33).** Options: show the full redacted key; deny actions with long keys. Chosen: both, by length. The record
+always has the whole key. The approval question is still cut at 1000 characters with a marker, so a cut question first lists the
+argument names (every key of a nested object, and a top-level key over 64 characters) whole; names over `QUESTION_NAMES_MAX` (500,
+JSON-escaped) deny `action_too_large`, before any approval lookup. Limit: VALUES are still cut; the approver reads them in `action`.
 
 ## E4. The approver and the audit see the whole (redacted) action (finding 4, MED)
 

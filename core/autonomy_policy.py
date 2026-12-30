@@ -23,6 +23,7 @@ TYPE first, content scanning is a best-effort second layer (F2); the whole canon
 import codecs
 import errno
 import fcntl
+import functools
 import hashlib
 import ipaddress
 import json
@@ -49,7 +50,7 @@ _BINDABLE_SHELL = re.compile(r"[A-Za-z0-9_./:+=\- ]+\Z")   # no quotes, operator
 _GLOB_META = re.compile(r"[*?\[\]{}]")
 # Glob tool patterns only: `@`, `+`, `!` are pattern syntax only as the extglob opener `x(`; alone they are ordinary name characters
 _GLOB_ANY = re.compile(r"[*?\[\]{}]|[@!+]\(")
-_GLOB_WIDE = re.compile(r"[\[\]{}]|[*?@!+]\(")       # a component the gate does not model: it may match every entry
+_GLOB_WIDE = re.compile(r"[{}]|[*?@!+]\(")            # a component the gate does not model: it may match every entry
 GLOB_CHECK_MAX_ENTRIES = 200000       # directories listed + directory/link entries seen by one Glob pattern check; more -> deny search_too_large
 GLOB_CHECK_MAX_ALTERNATIVES = 256     # brace alternatives of one Glob pattern; more -> deny search_too_large
 # bash 5.2 `compgen -b` + `compgen -k` on the reference host (B0D-DECISIONS.md, host evidence): a profile may not carry one of these names,
@@ -1530,9 +1531,9 @@ def confine(call, reg, ctx, local=None, out=None):
                 caps.add(cred)
             if op in ("read", "write"):
                 inputs.append(snap.target)                                      # the object classified above, not a re-capture
+            if op in ("search", "list") and _stat(real) is not None and not (_isfile(real) or _isdir(real)):   # an explicit path is opened
+                raise ValueError("a search or list target must be a regular file or a directory")
             if op == "search":
-                if _stat(real) is not None and not (_isfile(real) or _isdir(real)):   # the search tool opens an explicit path
-                    raise ValueError("a search target must be a regular file or a directory")
                 sc, ex = _search_caps(both, allowed, c, cr, budget, _pruner(roots["workdir"][0], prune), klass)
                 caps |= sc
                 excludes |= ex
@@ -1601,9 +1602,10 @@ def _brace_expand(pat):
 
 
 def _pattern_escapes(pat, base, allowed, budget, agent):
-    """Glob pattern -> True when it may reach outside the read roots `allowed`. Checked per brace alternative (and, with a backslash,
-    also with the escapes removed): a `..` component, `~` or NUL; the literal prefix (components before the first pattern syntax), taken
-    from `base` (the listed directory) when relative, must resolve inside; every later directory component is then matched against the
+    """Glob pattern -> True when it may reach outside the read roots `allowed`. Checked per brace alternative, in two readings when
+    there is a backslash: as written (an ordinary name character, never a separator) and with the escapes removed. A `..` component,
+    `~` or NUL, and the literal prefix (components before the first pattern syntax), taken from `base` (the listed directory) when
+    relative, must resolve inside; both are also checked with every backslash read as `/`. Every later directory component is then matched against the
     filesystem (_glob_walk; `agent` = (uid, gids), for directories the gate cannot read). Limits: `**` is taken not to follow links, and matches of the LAST component are not resolved (they are
     names in a directory inside the roots). Over GLOB_CHECK_MAX_ENTRIES or the budget -> SearchTooLarge."""
     if not (isinstance(pat, str) and len(pat) <= PATH_ARG_MAX):
@@ -1613,21 +1615,26 @@ def _pattern_escapes(pat, base, allowed, budget, agent):
     variants = [pat] + ([re.sub(r"\\(.)", r"\1", pat)] if "\\" in pat else [])
     walks = {}                                             # (start, directory components) -> None: ordered, without repeats
     for alt in (a for v in variants for a in _brace_expand(v)):
-        parts = alt.replace("\\", "/").split("/")
-        if alt.startswith("~") or ".." in parts:
+        if alt.startswith("~"):
             return True
-        lit = []
-        for part in parts:
-            if _GLOB_ANY.search(part):
-                break
-            lit.append(part)
-        if os.path.isabs(alt):
-            start = _realpath("/".join(lit) or "/")
-        else:
-            start = _realpath(os.path.join(base, "/".join(lit))) if lit else base
-        if not any(_within(start, r) for r in allowed):
-            if lit or os.path.isabs(alt):
+        # backslash as `/` first: only to refuse; the walk uses the components split on `/` alone
+        for text in dict.fromkeys((alt.replace("\\", "/"), alt)):
+            parts = text.split("/")
+            if ".." in parts:
                 return True
+            lit = []
+            for part in parts:
+                if _GLOB_ANY.search(part):
+                    break
+                lit.append(part)
+            if os.path.isabs(text):
+                start = _realpath("/".join(lit) or "/")
+            else:
+                start = _realpath(os.path.join(base, "/".join(lit))) if lit else base
+            inside = any(_within(start, r) for r in allowed)
+            if not inside and (lit or os.path.isabs(text)):
+                return True
+        if not inside:
             continue                                       # the listed directory itself is checked as the path argument
         rest = [c for c in parts[len(lit):] if c not in ("", ".")]                  # trunc-ok: the components after the prefix
         dirs = tuple(rest[:-1])                                                     # trunc-ok: the last one only yields names
@@ -1640,25 +1647,72 @@ def _pattern_escapes(pat, base, allowed, budget, agent):
         raise SearchTooLarge("glob pattern check exceeded the confine budget: narrow the pattern")
 
 
+@functools.lru_cache(maxsize=256)
+def _wild_tokens(comp):
+    """A pattern component of `*`, `?`, `[...]` and plain characters -> a tuple of tokens ("*", "?", a character, or (negated, ranges)
+    for a class). None when a class is not modelled exactly (unclosed, `^`, a backslash or `[` inside, a reversed range)."""
+    out, i = [], 0
+    while i < len(comp):
+        if comp[i] != "[":
+            out.append(comp[i])
+            i += 1
+            continue
+        neg = comp[i + 1:i + 2] == "!"                                              # trunc-ok: one character look-ahead
+        first = i + 1 + neg
+        end = comp.find("]", first + 1)                                             # a leading `]` is a member
+        if end < 0:
+            return None
+        body = comp[first:end]                                                      # trunc-ok: the whole class body
+        if body.startswith("^") or "\\" in body or "[" in body:
+            return None
+        ranges, j = [], 0
+        while j < len(body):
+            if j + 2 < len(body) and body[j + 1] == "-":
+                lo, hi, j = body[j], body[j + 2], j + 3
+                if lo > hi:
+                    return None
+            else:
+                lo, hi, j = body[j], body[j], j + 1
+            ranges.append((lo, hi))
+        out.append((neg, tuple(ranges)))
+        i = end + 1
+    return tuple(out)
+
+
+def _one(token, ch):
+    """Whether the `?`, class or character `token` may match `ch`, either case."""
+    if token == "?":
+        return True
+    forms = (ch, ch.lower(), ch.upper())
+    if isinstance(token, str):
+        return token == ch or token.lower() == forms[1] or token.upper() == forms[2]
+    neg, ranges = token
+    return any(any(lo <= f <= hi for lo, hi in ranges if len(f) == 1) != neg for f in forms)
+
+
 def _wild_match(comp, name):
-    """Whether a component of `*`, `?` and plain characters may match `name`: wider than any engine (case ignored, `*` matches a
-    leading dot). No regex: the time is bounded by len(comp) * len(name)."""
-    if len(comp) - comp.count("*") > len(name):
+    """Whether a component of `*`, `?`, `[...]` and plain characters may match `name`: wider than any engine (case ignored, `*` and a
+    class match a leading dot, a name equal to the component matches). A class that is not modelled, and `?` or a class against a
+    non-ASCII name (an engine may match bytes), match. No regex: the time is bounded by len(comp) * len(name)."""
+    toks = _wild_tokens(comp)
+    if toks is None or comp == name or (not name.isascii() and ("?" in comp or "[" in comp)):
+        return True
+    if len(toks) - toks.count("*") > len(name):
         return False
     i = j = 0
     star, mark = -1, 0
     while i < len(name):
-        c = comp[j] if j < len(comp) else ""
-        if c == "*":
+        t = toks[j] if j < len(toks) else None
+        if t == "*":
             star, mark, j = j, i, j + 1
-        elif c and (c == "?" or c == name[i] or c.lower() == name[i].lower() or c.upper() == name[i].upper()):
+        elif t is not None and _one(t, name[i]):
             i, j = i + 1, j + 1
         elif star >= 0:
             mark += 1
             i, j = mark, star + 1
         else:
             return False
-    return all(c == "*" for c in comp[j:])                  # trunc-ok: the unconsumed rest of the component
+    return all(t == "*" for t in toks[j:])                  # trunc-ok: the unconsumed rest of the component
 
 
 def _agent_denied(path, agent, roots, listing=False):
@@ -1755,7 +1809,7 @@ def _glob_walk(start, dirs, allowed, budget, count, agent):
                 found = [os.path.join(d, comp)]
             elif _GLOB_WIDE.search(comp):
                 found = [e.path for e in entries(d)]
-            else:                                           # `*` and `?` only
+            else:                                           # `*`, `?` and `[...]`
                 found = []
                 for e in entries(d):
                     budget.check()

@@ -62,6 +62,20 @@ class GlobWildcardLinks(_Tree):
     def test_backslash_escape_does_not_hide_the_link(self):
         self.assert_outside("l\\ink/*.json")
 
+    def test_literal_backslash_in_a_name_is_not_a_separator(self):
+        os.unlink(self.link)
+        os.symlink(self.out, os.path.join(self.box.wd, "a\\blink"))
+        for pat in (r"a\\b*/*.json", r"a\b*/*.json", r"a\\blink/*.json", r"a\\*/*"):
+            self.assert_outside(pat)
+
+    def test_bracket_that_cannot_match_the_link_is_allowed(self):
+        for pat in ("[s]rc/*.py", "[!lL]*/*.py", "[r-t]rc/*.py", "s[]r]c/*.py", "[s]rc/[s]ub/*.json"):
+            self.assert_allowed(pat)
+
+    def test_bracket_that_may_match_the_link_is_denied(self):
+        for pat in ("[k-m]ink/*", "[!s]*/*", "[L]INK/*", "[^s]rc/*", "[[:alpha:]]*/*", "[z-a]*/*", "[*/*"):
+            self.assert_outside(pat)
+
     def test_literal_after_wildcard_and_after_globstar(self):
         os.symlink(self.out, os.path.join(self.box.wd, "src", "up"))
         for pat in ("*/up/*", "**/up/*", "s?c/*/*"):
@@ -90,7 +104,9 @@ class GlobWildcardLinks(_Tree):
     def test_component_matcher(self):
         for comp, name, want in (("l?nk", "link", True), ("l?nk", "lnk", False), ("L*", "link", True), ("*", ".env", True),
                                  ("a*b*c", "a__b__c", True), ("a*b*c", "a__c__b", False), ("a**b", "ab", True),
-                                 ("?", "", False), ("*?", "x", True), ("x*", "", False)):
+                                 ("?", "", False), ("*?", "x", True), ("x*", "", False),
+                                 ("[s]rc", "src", True), ("[s]rc", "link", False), ("[s]rc", "[s]rc", True), ("[!sS]rc", "src", False), ("[!s]rc", "src", True),
+                                 ("[a-c]", "B", True), ("[]a]", "]", True), ("a]", "a]", True), ("??", "\u00e9", True)):
             self.assertEqual(pol._wild_match(comp, name), want, (comp, name))
 
     def test_wildcards_without_outward_link_allowed(self):
@@ -228,6 +244,11 @@ class NonRegularTargets(_Gate):
         d = self.box.decide(call("Grep", {"pattern": "x", "path": "d"}), ALL)          # a directory holding one stays searchable
         self.assertEqual(self.outcome(d), ("allow", "within_policy"))
 
+    def test_glob_of_an_explicit_fifo_parks(self):
+        os.mkfifo(os.path.join(self.box.wd, "pipe"))
+        d = self.box.decide(call("Glob", {"path": "pipe", "pattern": "*"}), ALL)
+        self.assertEqual(self.outcome(d), ("park", "gate_error"))
+
     def test_read_of_a_directory_is_unchanged(self):
         self.assertEqual(self.box.decide(call("Read", {"path": "."}), ALL)["outcome"], "allow")
 
@@ -264,21 +285,25 @@ def post(headers):
 
 
 class LongKeys(_Gate):
-    def test_long_header_name_shown_in_action_and_question(self):
-        for name in ("X-" + "a" * 270, "X-Long-" * 50):
-            d = self.box.decide(post({name: "public"}), ALL)
-            self.assertEqual(self.outcome(d), ("park", "rule.outward_release"))
-            self.assertEqual(list(d["action"]["args"]["headers"]), [name])
-            rec = gate.escalation_record(d, "g-001", "g-001/s1", "esc-0", "2026-01-01T00:00:00Z",
-                                         action_evidence_id="ev-" + "0" * 16)
-            self.assertIn(name, rec["question"])
+    def question(self, d, item="g-001/s1"):
+        return gate.escalation_record(d, "g-001", item, "esc-0", "2026-01-01T00:00:00Z",
+                                      action_evidence_id="ev-" + "0" * 16)["question"]
 
-    def test_long_header_name_survives_the_full_gate(self):
-        name = "X-" + "a" * 1500
-        d, esc, _ = self.box.gate(post({name: "public"}), ALL, {})
-        self.assertEqual(list(d["action"]["args"]["headers"]), [name])
-        self.assertIn("record field `action`", esc["question"])          # marked truncation: the record holds it in full
-        self.assertEqual(list(esc["action"]["args"]["headers"]), [name])
+    def test_long_header_name_shown_whole_in_action_and_question(self):
+        for name in ("X-" + "a" * 270, "X-Long-" * 50):
+            for extra in ({}, {"body": "b" * 3000}):          # the body sorts before the headers and truncates the action
+                c = call("http_post", dict({"url": "https://example.invalid/", "headers": {name: "public"}}, **extra))
+                d = self.box.decide(c, ALL)
+                self.assertEqual(self.outcome(d), ("park", "rule.outward_release"))
+                self.assertEqual(list(d["action"]["args"]["headers"]), [name])
+                q = self.question(d, "g" * 80)
+                self.assertIn(name, q)
+                self.assertLessEqual(len(q), gate.QUESTION_MAX)
+
+    def test_header_names_that_cannot_be_shown_whole_are_denied(self):
+        for headers in ({"X-" + "a" * 1500: "public"}, {"X-%02d-%s" % (i, "h" * 40): "v" for i in range(20)}):
+            d, esc, _ = self.box.gate(post(headers), ALL, {})
+            self.assertEqual(self.outcome(d), ("deny", "action_too_large"))
 
     def test_long_key_holding_a_secret_is_redacted(self):
         self.assertNotEqual(safety.redact_text(SECRET), SECRET)
