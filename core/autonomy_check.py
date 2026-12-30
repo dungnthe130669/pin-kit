@@ -43,8 +43,10 @@ def escalation_errors(d, reg):
             errs.append("a non-escalation needs a non-escalation reason_code")
         if d["status"] != "closed":
             errs.append("a non-escalation record is closed")
-        if code in codes.OUTCOME_OF and codes.OUTCOME_OF[code] == "park" and d["item_state"] != "parked":
-            errs.append("a parking reason_code leaves the item parked")
+        # gate_open repeats an open question, so it may wait on the human (records before 0.25.34 say parked)
+        held = ("parked", "waiting_on_human") if code == "gate_open" else ("parked",)
+        if code in codes.OUTCOME_OF and codes.OUTCOME_OF[code] == "park" and d["item_state"] not in held:
+            errs.append("a parking reason_code leaves the item parked (gate_open: or waiting_on_human)")
     return errs
 
 

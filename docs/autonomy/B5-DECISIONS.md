@@ -24,9 +24,9 @@ from the log.
 
 ## D2. Parking
 
-A call that needs a human returns `outcome: park` or `deny` as before, plus `wait_kind: "human_gate"` (also on `gate_open` repeats),
-and its escalation record has `item_state: "waiting_on_human"`. A repeat of the same fingerprint returns `gate_open`, asks nothing and
-is recorded as `parked`. Other fingerprints are decided independently: nothing is blocked at goal level.
+A call that needs a human returns `outcome: park` or `deny` as before, plus `wait_kind: "human_gate"`, and its escalation record has
+`item_state: "waiting_on_human"`. A repeat of the same fingerprint returns `gate_open`, asks nothing, and is recorded with the same
+`wait_kind` and `item_state` (`gate_open` records written before 0.25.34 say `parked`, and still verify). Other fingerprints are decided independently: nothing is blocked at goal level.
 
 `open_questions(goal_id, log_dir=, anchor=, evidence=)` lists the unanswered escalation records.
 

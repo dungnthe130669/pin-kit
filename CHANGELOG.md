@@ -6,10 +6,10 @@
 Autonomy gate: parked questions and answers survive a restart, and one approval is spent once across processes. **New opt-in gate mode (`state=PERSISTED`); no registry change (`policy_revision` unchanged).**
 - **Persisted gate state** is the replay of the goal's verified decision log, read and appended under the per-goal lock (docs/autonomy/B5-DECISIONS.md). A caller that passes its own mapping behaves as before.
 - **`answer()`** records a human's `approve` or `reject` for one open question, by its escalation id; any other text, and a superseded or closed id, is refused. **`record_receipt_persisted()`** closes a consumed approval. **`open_questions()`** and **`load_state()`** read the state.
-- **Records:** decision log kinds `answer` and `receipt`; escalation records carry `capabilities` when they open a question or consume an approval; a question waiting for a human has `item_state: waiting_on_human`, and the decision has `wait_kind: human_gate`. A log that holds the new records is refused by 0.25.33 and earlier (no downgrade path).
+- **Records:** decision log kinds `answer` and `receipt`; escalation records carry `capabilities` when they open a question or consume an approval; a question waiting for a human, and each `gate_open` repeat of it, has `item_state: waiting_on_human`, and the decision has `wait_kind: human_gate`. A log that holds the new records (in either state mode, a `gate_open` repeat included) is refused by 0.25.33 and earlier (no downgrade path); logs written by those versions still verify.
 - **Fail closed:** an unreadable, unwritable, corrupt or detectably tampered log or checkpoint, and state files the agent identity could replace, give `gate_error`. A consistent rewrite or rollback of log plus checkpoint by the gate's own uid is **not** detected.
 - **Not built:** a human-facing answer command, goal-level `waiting_on_human` and wait time (B7); the gate is still not wired into a runner.
-- **Tests:** `tests/test_b5_park_answer.py`, written first; before the change 24 of the 34 tests of the two new or extended modules failed or errored.
+- **Tests:** `tests/test_b5_park_answer.py`, written first; before the change 24 of the 34 tests then in the two new or extended modules failed or errored. Later tests pin that human-decided records of the older kinds, and `parked` `gate_open` records, still verify.
 
 ## 0.25.33
 Autonomy gate: Glob wildcard over links, non-regular files, long header names. **Gate change, stricter only; no registry change (`policy_revision` unchanged).**

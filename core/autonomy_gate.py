@@ -185,7 +185,7 @@ def escalation_record(d, goal_id, item_id, escalation_id, now, evidence_ids=(), 
     if cites_action and not (isinstance(action_evidence_id, str) and evidence_store.ID_RX.match(action_evidence_id)):
         raise ValueError("an escalation on a tool call cites its stored action descriptor (action_evidence_id)")
     ev = list(dict.fromkeys(list(evidence_ids) + ([action_evidence_id] if cites_action else [])))
-    state = "waiting_on_human" if d["condition"] == "rule_hit" else "parked" if d["outcome"] == "park" else "running"
+    state = "waiting_on_human" if d["wait_kind"] == "human_gate" else "parked" if d["outcome"] == "park" else "running"
     rec = {"escalation_id": escalation_id, "goal_id": goal_id, "item_id": item_id, "action_fingerprint": d["fingerprint"],
             "action": d["action"], "execution_id": d["execution_id"],
             "escalate": d["escalate"], "condition": d["condition"], "reason_code": d["reason_code"], "rule_id": d["rule_id"],

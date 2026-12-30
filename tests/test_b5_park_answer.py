@@ -99,8 +99,11 @@ class Park(Base):
         self.park()
         d, _, _ = self.g(R, step="s2")
         self.assertEqual((d["outcome"], d["reason_code"], d["wait_kind"]), ("allow", "within_policy", None), d)
-        d, _, _ = self.g(W)
+        d, e, _ = self.g(W)
         self.assertEqual((d["reason_code"], d["wait_kind"]), ("gate_open", "human_gate"), d)
+        self.assertEqual((e["item_state"], e["question"]), ("waiting_on_human", None), e)
+        self.assertEqual(self.escs()[-1]["item_state"], "waiting_on_human")      # what a reader sees after a restart
+        self.assertEqual(self.box.verify(), [])
 
     def test_second_hit_asks_nothing_new(self):
         codes = [self.g(W)[0]["reason_code"] for _ in range(3)]

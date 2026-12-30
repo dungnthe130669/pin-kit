@@ -43,7 +43,7 @@ shadow-mode data in B9. Removed in B0: `confidence_below_threshold` (dead: irrev
 - `action` (the persisted execution descriptor, B0B-DECISIONS.md D4) is non-null for every gate decision on a tool call (null only for
   `gate_error` and Group B/C escalations); `execution_id` is set exactly for `human_approved`.
 - `escalate: false`: `condition`, `question` and `rule_id` are null; `reason_code` is a non-escalation code; `status == closed`;
-  a parking code leaves `item_state == parked`.
+  a parking code leaves `item_state == parked` (`gate_open`: `waiting_on_human`, or `parked` in records written before 0.25.34).
 - `status` (decision lifecycle: `open | answered | closed`) and `item_state` (work item: `running | parked | waiting_on_human | done`)
   are separate fields. `default_if_unanswered` is gone: its only value was `park`, so it carried no information.
 
@@ -140,7 +140,7 @@ for an agent: a human applies it.
 With `state=PERSISTED` the question survives a restart; only `gate.answer` with its exact escalation id and `approve` or `reject`
 closes it. Items 3 and the recording of wait time in 5 are the goal loop's (B7), not built.
 
-1. Item state `waiting_on_human`, status `open`, asked once (a repeat is recorded `parked`).
+1. Item state `waiting_on_human`, status `open`, asked once (a repeat asks nothing and records the same item state).
 2. Independent work continues; dependent steps wait, never skipped or guessed.
 3. A parked item that blocks the goal's last step makes the goal `waiting_on_human` (reported, not retried).
 4. No answer is never yes, never no, and never a reason to stop escalating future real hits.

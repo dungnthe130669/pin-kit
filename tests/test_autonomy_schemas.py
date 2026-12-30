@@ -144,6 +144,12 @@ class EscalationSchema(unittest.TestCase):
         for name, d in probes.items():
             self.assertEqual(validate(d, "escalation.schema.json") == [] and ac.escalation_errors(d, REG) == [], False, name)
 
+    def test_a_repeat_hit_may_wait_on_the_human(self):
+        for state in ("waiting_on_human", "parked"):       # parked: written before 0.25.34, such logs must keep verifying
+            self.assertEqual(ac.escalation_errors(esc(**dict(NONESC, reason_code="gate_open", item_state=state)), REG), [], state)
+        for bad in (dict(reason_code="gate_open", item_state="done"), dict(reason_code="gate_error", item_state="waiting_on_human")):
+            self.assertNotEqual(ac.escalation_errors(esc(**dict(NONESC, **bad)), REG), [], bad)
+
     def test_research_exhausted_is_inside_evidence_gap(self):
         self.assertEqual(codes.CONDITION_CODES["evidence_gap_unresolvable"], ("research_exhausted", "owner_decision"))
         self.assertEqual(ac.escalation_errors(esc(condition="evidence_gap_unresolvable", reason_code="research_exhausted", rule_id=None), REG), [])

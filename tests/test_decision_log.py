@@ -79,8 +79,15 @@ class Schema(unittest.TestCase):
         self.assertEqual(dl.record_errors(rec(**rct)), [])
         for bad in (dict(ans, decided_by="rule"), dict(ans, gate_record_sha256="a" * 64), dict(ans, gate_decision_id=None),
                     dict(ans, options=[opt("approve")]), dict(rct, chosen="approve", options=[opt("approve")]), dict(rct, decided_by="human"),
-                    dict(rct, gate_decision_id=None), dict(kind="plan", decided_by="human", model_tier=None)):
+                    dict(rct, gate_decision_id=None)):
             self.assertNotEqual(dl.record_errors(rec(**bad)), [], bad)
+
+    def test_human_records_valid_before_answer_stay_valid(self):
+        """A log written by an earlier version must keep verifying: only answer and receipt, new kinds, constrain decided_by."""
+        for kind in ("plan", "role", "tier", "default", "verify"):
+            self.assertEqual(dl.record_errors(rec(kind=kind, decided_by="human", model_tier=None)), [], kind)
+        gated = rec(kind="gate", decided_by="human", model_tier=None, gate_decision_id="esc-1", gate_record_sha256="a" * 64)
+        self.assertEqual(dl.record_errors(gated), [])
 
 
 class Chain(unittest.TestCase):

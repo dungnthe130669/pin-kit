@@ -72,9 +72,9 @@ def record_errors(r):
         errs.append("gate_decision_id is set exactly for kind gate, answer and receipt")
     if (r["kind"] == "gate") != (r["gate_record_sha256"] is not None):
         errs.append("gate_record_sha256 is set exactly for kind gate")
-    # B5: the two records that change gate state; only an answer is a human's
-    if (r["kind"] == "answer") != (r["decided_by"] == "human") and r["kind"] in ("answer", "receipt", "plan", "gate"):
-        errs.append("decided_by human belongs to kind answer, and an answer is always human")
+    # B5: the two records that change gate state. Only these new kinds constrain decided_by: older logs must keep verifying
+    if r["kind"] == "answer" and r["decided_by"] != "human":
+        errs.append("an answer is always decided_by human")
     if r["kind"] == "answer" and set(ids) != {"approve", "reject"}:
         errs.append("an answer offers exactly approve and reject")
     if r["kind"] == "receipt" and (ids != ["done"] or r["decided_by"] != "rule"):
