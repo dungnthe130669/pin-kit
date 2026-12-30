@@ -1479,16 +1479,18 @@ def _reconcile(root, name, cfg, forced, reason, expect, deadline=None):
         ag = st.get("agent")
         if ag and ag.get("pid") is not None and (is_alive(ag) or _group_has_live_member(ag["pid"])):
             kill_group(ag["pid"], expect=ag)                  # leader alive OR dead with live descendants; identity re-checked per signal
-        lt = (st.get("launch") or {}).get("token")
+        lt, left_alone = (st.get("launch") or {}).get("token"), ""
         if lt:                                                # R01: the agent was spawned but never registered: found ONLY by the recorded launch token
             rest = kill_token(lt, since=launch_epoch(st), expect=[ag] if ag and ag.get("pid") is not None else (), deadline=deadline)
             if rest.indeterminate:
                 if now() <= indeterminate_bound(st) or (deadline is not None and now() >= deadline):
                     return st, INDETERMINATE                  # may still be the agent mid-exec: leave the run as it is, retry next tick
-                reason = "%s; %d process(es) with an indeterminate environment (pid %s) were still present at the R01 bound and were " \
-                         "not signalled (not provably this run's agent)" % (reason, len(rest.indeterminate),
-                                                                           ",".join(str(e["pid"]) for e in rest.indeterminate))
-        return finalize(root, name, cfg, forced=forced, reason=reason), True
+                left_alone = "; %d process(es) with an indeterminate environment (pid %s) were still present at the R01 bound and were " \
+                             "not signalled (not provably this run's agent)" % (len(rest.indeterminate),
+                                                                               ",".join(str(e["pid"]) for e in rest.indeterminate))
+        if forced == "lost" and _cancelled(p):                # read AFTER the kills: a cancel may have arrived while they ran
+            forced, reason = "cancelled", "cancelled (supervisor was gone)"
+        return finalize(root, name, cfg, forced=forced, reason=reason + left_alone), True
 
 
 def recover(root, cfg=None, restart=False, wait=True):
@@ -1552,6 +1554,10 @@ def _recover_locked(root, cfg, restart):
                 continue
             row = {"name": name, "action": "reconciled", "state": fin["state"]}
             if restart and did and fin.get("session_id") and os.path.isdir(operational(Paths(root, name), fin)["cwd"] or ""):
+                if fin["state"] == "cancelled" or _cancelled(p):     # send() would remove the marker: never restart over a cancel
+                    row["restart_refused"] = "cancel pending"
+                    out.append(row)
+                    continue
                 try:
                     code, st2 = send(root, name, "Continue: the previous round was interrupted. Resume the task.", cfg or rcfg)
                     row.update(action="restarted", state=st2["state"])

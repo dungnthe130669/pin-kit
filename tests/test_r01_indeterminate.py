@@ -369,6 +369,52 @@ class Recover(unittest.TestCase):
         self.assertIn("indeterminate", str(cm.exception))
         self.assertEqual(rl.read_json(p.state)["state"], "running")
 
+    def test_recover_honours_a_pending_cancel_marker(self):
+        self.pr.kill()
+        self.pr.wait()
+        p = orphan(self.root, "r1", self.t)
+        safety.write_atomic(p.cancel, b"")
+        rows = rl.recover(self.root, {})
+        self.assertEqual((rows[0]["action"], rows[0]["state"]), ("reconciled", "cancelled"))
+
+    def test_wait_honours_a_pending_cancel_marker(self):
+        self.pr.kill()
+        self.pr.wait()
+        p = orphan(self.root, "r1", self.t)
+        safety.write_atomic(p.cancel, b"")
+        self.assertEqual(rl.wait(self.root, "r1", timeout=5)[1]["state"], "cancelled")
+
+    def test_recover_restart_never_restarts_over_a_pending_cancel(self):
+        time.sleep(0.2)                                               # test setup only: let `sleep` finish its own exec
+        p = orphan(self.root, "r1", self.t, epoch=time.time())
+        st = rl.read_json(p.state)
+        st["session_id"] = "sess-1"
+        rl.save_state(p, st)
+        rounds = st.get("rounds")
+        with environ_view(self.pr.pid), self.assertRaises(rl.LifecycleError) as cm:
+            rl.cancel(self.root, "r1", {}, timeout=0.1)
+        self.assertEqual(cm.exception.code, rl.EXIT_UNSETTLED)
+        self.assertTrue(os.path.exists(p.cancel))
+        with mock.patch.object(rl, "spawn_supervisor") as sp, mock.patch.object(rl, "_await_registration"):
+            rows = rl.recover(self.root, {}, restart=True)
+        self.assertEqual(sp.call_count, 0)
+        self.assertEqual((rows[0]["action"], rows[0]["state"], rows[0].get("restart_refused")), ("reconciled", "cancelled", "cancel pending"))
+        self.assertEqual(rl.read_json(p.state).get("rounds"), rounds)
+        self.assertTrue(os.path.exists(p.cancel))
+        self.assertIsNotNone(self.pr.wait(timeout=10))
+
+    def test_a_cancel_arriving_during_the_kill_is_not_finalized_lost(self):
+        p = orphan(self.root, "r1", self.t)
+        real = rl.kill_token
+
+        def kill_then_cancel(*a, **k):
+            out = real(*a, **k)
+            safety.write_atomic(p.cancel, b"")
+            return out
+        with mock.patch.object(rl, "kill_token", kill_then_cancel):
+            rows = rl.recover(self.root, {})
+        self.assertEqual(rows[0]["state"], "cancelled")
+
     def test_recover_with_one_empty_reread_kills_and_finalizes(self):
         time.sleep(0.2)                                               # test setup only: let `sleep` finish its own exec
         orphan(self.root, "r1", self.t)
