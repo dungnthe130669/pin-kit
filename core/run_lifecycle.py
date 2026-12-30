@@ -8,7 +8,6 @@ process. All state files are written atomically (tempfile + fsync + os.replace).
 import collections
 import contextlib
 import fcntl
-import functools
 import glob
 import hashlib
 import json
@@ -211,19 +210,19 @@ def _real_uid(pid):
     return int(data[data.index(b"\nUid:") + 5:].split(None, 1)[0])
 
 
-@functools.lru_cache(maxsize=1)
 def _boot_epoch():
-    """Boot time (epoch seconds, /proc/stat btime): constant for the life of the host, read once."""
-    with open("/proc/stat") as f:
-        for line in f:
-            if line.startswith("btime "):
-                return int(line.split()[1])
-    raise ValueError("no btime")
+    """Boot time in CURRENT wall-clock epoch seconds: wall clock minus CLOCK_BOOTTIME, computed at every call. /proc/<pid>/stat start
+    ticks count from boot on that clock, while the wall-clock time of boot moves whenever the wall clock is stepped (NTP), so a cached
+    value goes stale and would date a fresh process before its launch."""
+    return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+_boot_epoch.cache_clear = lambda: None                        # nothing is cached; kept for callers that cleared the former cache
 
 
 EXEC_WINDOW_RETRIES, EXEC_WINDOW_SLEEP_S = 6, 0.005          # fast path only: correctness does not depend on these (R01-INDETERMINATE.md)
 ENV_CONFIRM_READS = 2                                         # fast path only: bracketed re-reads per classification
-START_SLACK_S = 2.0                                           # boot time is whole seconds + clock slew: never exclude a real descendant
+START_SLACK_S = 2.0                                           # clock slew and tick rounding: never exclude a real descendant
 FOUND, ABSENT, INDETERMINATE = "found", "absent", "indeterminate"
 TokenScan = collections.namedtuple("TokenScan", "found indeterminate")
 

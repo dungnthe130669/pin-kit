@@ -56,7 +56,6 @@ PARSE_ALLOW = {
     ("core/run_lifecycle.py", "stat"): "/proc stat fields (scan_token classifier: flags, start ticks, session id)",
     ("core/run_lifecycle.py", "_classify"): "/proc directory name (pid) compared with the session id",
     ("core/run_lifecycle.py", "_real_uid"): "/proc/<pid>/status Uid field",
-    ("core/run_lifecycle.py", "_boot_epoch"): "/proc/stat btime field",
     ("providers/__init__.py", "cost"): "int() of token buckets already validated by core.safety.valid_usage",
     ("core/bsh.py", "_children"): "pids from the kernel-written /proc/self/task/<tid>/children list of the runner's own supervisor",
 }

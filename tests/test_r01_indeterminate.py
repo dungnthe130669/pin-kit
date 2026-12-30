@@ -2,7 +2,7 @@
 (own uid, e.g. a setuid descendant) is INDETERMINATE, never "gone". settled(), recover(), cancel(), kill_token() and GC must not rule
 it out; the hold is bounded by the run's own timeout. The mid-exec view is injected deterministically through rl._read_environ
 (persisting beyond the bounded re-reads); real `sleep` processes carry the token. No sleep is part of any fix."""
-import os, subprocess, sys, tempfile, time, unittest
+import io, os, subprocess, sys, tempfile, time, unittest
 from contextlib import contextmanager
 from unittest import mock
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -231,6 +231,35 @@ class EnvironFlicker(unittest.TestCase):
             with mock.patch.object(rl, "_read_environ", view):
                 r = rl._classify(str(self.pr.pid), self.needle, self.since)
             self.assertEqual(r, (rl.INDETERMINATE, why, rl.proc_ticks(self.pr.pid)), why)
+
+
+class BootEpoch(unittest.TestCase):
+    """The boot time in wall-clock seconds moves with the wall clock; a value from before a forward step would date a fresh process
+    before its launch and exclude it."""
+    def test_boot_epoch_follows_a_wall_clock_step(self):
+        a = rl._boot_epoch()
+        with mock.patch("time.time", return_value=time.time() + 60):
+            b = rl._boot_epoch()
+        self.assertAlmostEqual(b - a, 60, delta=1)
+
+    def test_fresh_process_after_a_forward_clock_step_is_indeterminate(self):
+        with open("/proc/stat") as f:
+            real = int([x for x in f if x.startswith("btime ")][0].split()[1])
+        pr = None
+        try:
+            rl._boot_epoch.cache_clear()
+            with mock.patch.object(rl, "open", lambda *a, **k: io.StringIO("btime %d\n" % (real - 60)), create=True):
+                rl._boot_epoch()                                      # read while the wall clock was still 60 s behind
+            t, since = os.urandom(16).hex(), time.time()
+            pr = spawn(t)
+            time.sleep(0.2)
+            with environ_view(pr.pid):
+                self.assertIn(pr.pid, pids(rl.scan_token(t, since).indeterminate))
+        finally:
+            rl._boot_epoch.cache_clear()
+            if pr:
+                pr.kill()
+                pr.wait()
 
 
 class Settled(unittest.TestCase):
