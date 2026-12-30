@@ -26,7 +26,8 @@ The fingerprint is the sha256 of the execution descriptor (tool class, args, the
 registry edit, another cwd or a changed script never matches an old approval. Any exception anywhere in gate(), including the gate-state
 update, -> park `gate_error` (FAIL CLOSED). Gate state is either a mapping the caller keeps, or `state=PERSISTED` (B5,
 docs/autonomy/B5-DECISIONS.md): then it is the replay of the goal's verified decision log, read and appended under the per-goal lock, so it
-survives a restart and N processes spend one approval once; answer() and record_receipt_persisted() are its only other writers. This is the opposite of the host-safety hooks (P2 fail-open): a hook must never block the host,
+survives a restart and N processes spend one approval once (except the reusable read of 4: every one of them may run it); answer() and
+record_receipt_persisted() are its only other writers. This is the opposite of the host-safety hooks (P2 fail-open): a hook must never block the host,
 the autonomy gate must never let an unclassified action through."""
 import datetime
 import hashlib
@@ -47,14 +48,14 @@ ESCALATION_IDS_MAX = 64         # escalation.schema.json evidence_ids maxItems (
 
 
 def _result(code, rule_id=None, fp=None, caps=(), action=None, execution_id=None, consume=False, inputs=(), excludes=(),
-            search_targets=(), search_reals=(), exclude_counts=None):
+            search_targets=(), search_reals=(), exclude_counts=None, reusable=False):
     human = _COND_OF.get(code) == "rule_hit" or code == "gate_open"
     return {"wait_kind": "human_gate" if human else None,
             "inputs": list(inputs), "excludes": list(excludes), "partial": bool(excludes), "search_targets": list(search_targets),
             "search_reals": list(search_reals), "exclude_counts": dict(exclude_counts or {}),
             "outcome": codes.OUTCOME_OF[code], "escalate": code in _COND_OF, "condition": _COND_OF.get(code), "reason_code": code,
             "rule_id": rule_id, "fingerprint": fp, "capabilities": sorted(caps), "action": action, "execution_id": execution_id,
-            "consume": consume}
+            "consume": consume, "reusable": reusable}
 
 
 def _decide(call, grants, reg, gate_state, ctx):
@@ -111,7 +112,7 @@ def _decide(call, grants, reg, gate_state, ctx):
             st = None                                                                           # a new execution: ask again
     if st is not None:
         return res("gate_open")
-    return res(deny[hits[0]], "deny." + hits[0])
+    return res(deny[hits[0]], "deny." + hits[0], reusable=_reusable_read(reg, desc, caps, deny))
 
 
 def _reusable_read(reg, desc, caps, deny):
@@ -159,7 +160,10 @@ def _question(d, item_id):
     # trunc-ok: ids only: short id prefixes in a templated question
     item, fp = item_id[:80], (d["fingerprint"] or "")[:12]
     head = ("Item %s needs a stop-list action (%s, %s). Approve or reject this exact action (fingerprint %s)? "
-            "Independent work continues meanwhile. " % (item, d["rule_id"], d["reason_code"], fp))
+            % (item, d["rule_id"], d["reason_code"], fp))
+    if d.get("reusable"):      # B0G #1 a): the answer covers more than one execution, so the question says so
+        head += "Approving also approves re-reads of identical bytes within this goal. "
+    head += "Independent work continues meanwhile. "
     if isinstance(a.get("excludes"), list):
         counts = a.get("exclude_counts") if isinstance(a.get("exclude_counts"), dict) else {}
         why = ", ".join("%s: %d" % (k, counts[k] if isinstance(counts.get(k), int) else 0) for k in pol.EXCLUDE_CLASSES)
@@ -313,7 +317,7 @@ def load_state(goal_id, *, log_dir, anchor, evidence):
     """The persisted gate state {(goal_id, fingerprint): entry}. Raises ValueError (or OSError) when it cannot be trusted or read."""
     safety.makedirs_durable(log_dir)
     with decision_log.lock(log_dir, goal_id):
-        decision_log.recover(log_dir, goal_id, anchor)        # an append cut off by a crash is finished or dropped, as the next write would
+        decision_log.recover(log_dir, goal_id, anchor)        # a crash-cut append (complete or absent lines) is finished or dropped
         return _verified_state(log_dir, goal_id, anchor, evidence)
 
 
@@ -356,7 +360,8 @@ def answer(goal_id, escalation_id, answer, *, log_dir, anchor, evidence, agent, 
                 and st.get("escalation_id") == escalation_id):
             raise ValueError("no open question with this id")
         return _state_record(goal_id, e["item_id"].split("/", 1)[1], "answer",
-                             (("approve", "run this exact action once", False), ("reject", "refuse this exact action", True)), answer,
+                             (("approve", "run this exact action once (a content-bound credentials read: also re-reads of identical "
+                              "bytes within this goal)", False), ("reject", "refuse this exact action", True)), answer,
                              # trunc-ok: a display prefix; the answer is bound by gate_decision_id
                              "human answer to %s (fingerprint %s)" % (escalation_id, e["action_fingerprint"][:12]), "human",
                              escalation_id, now)

@@ -1,6 +1,6 @@
 # B5 decisions: park and answer lifecycle (persisted gate state)
 
-Delivers IMPLEMENTATION-PLAN.md row B5 (BACKLOG AUT-09) and the cross-process single use of an approval (AUT-03). Code:
+Delivers IMPLEMENTATION-PLAN.md row B5 (BACKLOG AUT-09) and the cross-process single use of an approval (AUT-03; the one exception, a reusable read, is in D3). Code:
 `core/autonomy_gate.py`, `core/decision_log.py`. Tests: `tests/test_b5_park_answer.py`, `tests/test_decision_log.py`.
 
 ## D1. The state is the decision log, not a second store
@@ -37,6 +37,11 @@ A call that needs a human returns `outcome: park` or `deny` as before, plus `wai
 fingerprint and the answer is exactly one of the two strings. No free text is interpreted: "keep going", "yes", "Approve" or silence
 answer nothing. There is no bulk or wildcard answer.
 
+An `approve` allows one execution, with one exception (B0G-DECISIONS.md #1 a): for a `read` whose only stop-list capability is
+`credentials` and whose inputs are all content-hashed, it also covers every later call with the same fingerprint in the goal, in
+any process, each `human_approved` under a new execution id. The person answering such a read approves re-reads of identical
+bytes within the goal; the question and the answer record say so. Changed bytes are a new question.
+
 `record_receipt_persisted(goal_id, execution_id, receipt, ...)` closes a consumed approval (1 to 400 characters).
 
 ## D4. What protects the answer path, and what does not
@@ -57,11 +62,13 @@ Does not protect:
 
 Detected, and never yields an approval (`gate_error` from `gate()`, ValueError or OSError from the other functions): an unreadable or
 unwritable log or checkpoint; a line that is not valid JSON or fails its schema; a broken chain; an edited, forged or missing
-escalation line; a count or head that differs from the checkpoint (truncation, rollback of the log alone, a line appended without the
+escalation line; a non-empty log or escalations file that does not end with a newline; a count or head that differs from the checkpoint (truncation, rollback of the log alone, a line appended without the
 anchor); an answer or receipt that does not fit the state at its position; state files the agent could replace.
 
-An append cut off by a crash is finished or dropped by the next reader or writer (B0B-DECISIONS.md D6). A recovered record counts, so
-an approval consumed by a call that only got `gate_error` is spent: it is asked again only as a new question.
+An append cut off by a crash is finished or dropped by the next reader or writer (B0B-DECISIONS.md D6) when each of its lines is
+complete or absent. A torn (half-written) line is not recovered: the goal stays `gate_error` until the files are repaired by hand.
+A recovered record counts, so an approval consumed by a call that only got `gate_error` is spent: it is asked again only as a new
+question (a reusable read, D3, is honoured again).
 
 **NOT detected:**
 - a writer with the gate's uid who rewrites log, escalation sidecar, checkpoint (and evidence) consistently, a forged answer included;

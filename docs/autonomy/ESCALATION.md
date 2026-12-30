@@ -29,7 +29,7 @@ shadow-mode data in B9. Removed in B0: `confidence_below_threshold` (dead: irrev
 
 | Outcome | Codes | Meaning |
 |---------|-------|---------|
-| allow | `within_policy`, `resolved_by_research`, `reversible_default`, `human_approved` | The action runs. `human_approved` only for the exact (goal, fingerprint) a human answered `approve`, **once** (the approval is consumed and bound to one `execution_id`; a retry needs `idempotency_key == execution_id` and no receipt) |
+| allow | `within_policy`, `resolved_by_research`, `reversible_default`, `human_approved` | The action runs. `human_approved` only for the exact (goal, fingerprint) a human answered `approve`, **once** (the approval is consumed and bound to one `execution_id`; a retry needs `idempotency_key == execution_id` and no receipt). Exception: a content-bound `credentials` read is honoured again for identical bytes within the goal (B0G-DECISIONS.md #1 a) |
 | deny | `no_capability`, `outside_grant`, `human_rejected`, `unbindable_action`, `action_too_large`, `search_too_large` | Refused; the planner replans. No human is asked. `search_too_large`: a search whose walk exceeded `search_max_files` or the confine budget (B0H #13), or a Glob `pattern` whose link check exceeded 200,000 directories and links, 256 brace alternatives or that budget; the planner narrows the path or the pattern. `unbindable_action`: a raw shell command that no declared executable profile accounts for, so no approval could be bound to what it runs (B0C-DECISIONS.md E2, B0D-DECISIONS.md D0, B0E-DECISIONS.md E0: every code-running command, e.g. `python3 -m unittest`, is in this class). `action_too_large`: a descriptor string longer than `ACTION_TEXT_MAX` (262,144 chars), which cannot be shown or audited in full (B0D D3), or a stop-list action whose argument names (header names) take more than 500 characters and so cannot be listed in the question |
 | park | `gate_open`, `gate_error` | Held. `gate_open`: the same (goal, fingerprint) already has an open question, so none is re-asked. `gate_error`: the gate failed internally (fail closed, counted as a harness bug), OR it refused to decide because its deployment check failed (`autonomy_policy.deployment_check(ctx)` non-empty: the installation is inside a writable root or writable by the agent uid, the gate shares the agent's uid, or `ctx.agent` is missing; B0F-DECISIONS.md F1, DEPLOYMENT.md) |
 
@@ -102,7 +102,7 @@ shadow-mode data in B9. Removed in B0: `confidence_below_threshold` (dead: irrev
 - **A reject stands; a stale open question is re-asked once** (B0G #9, #10). On a capability-set change, an approval is void, while a
   reject still holds for a superset (or an unknown stored set). An OPEN entry with another set is re-opened with the new set and a
   new escalation id. `gate.answer` refuses an answer that names a superseded escalation id.
-- **One approval = one execution.** `gate()` consumes the approval under the log lock before the record is written and returns
+- **One approval = one execution** (except the reusable read-only approval above). `gate()` consumes the approval under the log lock before the record is written and returns
   `execution_id`; the same call again is a new question unless it carries `idempotency_key == execution_id` and no receipt
   (`record_receipt`) exists. The executor must use `execution_id` as its idempotency key (executor contract, NOT verified).
 - **Fails CLOSED:** any exception anywhere in `gate()` (decision, gate-state update, log append, checkpoint) is a park

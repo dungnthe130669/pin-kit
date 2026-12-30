@@ -35,6 +35,8 @@ directory (`FileAnchor(dir)`: `<dir>/<goal_id>.checkpoint.json`, atomic writes; 
 Interval: every append. Write-ahead: `prepare` stores the pending decision + escalation lines, then the log lines are written, then
 `commit`. Recovery on the next append: nothing written -> roll back; decision line written -> write a missing escalation line and
 commit (the recovered decision was never returned to its caller, which got `gate_error`; the log records decisions, not executions).
+Recovery covers lines that are complete or absent. A torn (half-written) line, or a non-empty log or escalations file that does not
+end with a newline, is not recovered or appended to: `verify` errors, the gate returns `gate_error`, and it needs manual repair.
 Monotonic: `prepare` refuses unless the stored (count, head) is the expected one, `commit` moves by exactly one record.
 
 ## Verification (`core/decision_log.verify`)

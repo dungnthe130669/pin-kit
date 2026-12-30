@@ -3,7 +3,7 @@ JSONL file `<dir>/<goal_id>.jsonl`. Each record's prev_sha256 is the sha256 of t
 deleting or reordering any line except the last breaks verify(). Gate records (`kind: gate`) link to their escalation record, written to
 `<dir>/<goal_id>.escalations.jsonl` under the same lock; the decision record carries the sha256 of its escalation line
 (`gate_record_sha256`), so the sidecar is authenticated by the chain. An external checkpoint {goal_id, sequence_count, head_hash} in a
-separate store (an anchor, e.g. FileAnchor) is advanced on every append with a write-ahead `pending` entry for crash recovery; verify()
+separate store (an anchor, e.g. FileAnchor) is advanced on every append with a write-ahead `pending` entry for crash recovery (complete or absent lines only: a torn line needs manual repair); verify()
 compares the log with it, so a rewritten re-chained history, a rollback to an older copy, a joint deletion of a decision and its
 escalation, or deleting the whole history is detected. append() verifies the whole existing history under the lock and refuses to write
 on any error (docs/autonomy/DECISION-LOG.md, B0B-DECISIONS.md D5/D6). The anchor only helps as far as its store is out of the log
@@ -96,6 +96,20 @@ def _lines(p):
         return []
 
 
+def _unterminated(*paths):
+    """The names of the files that are non-empty and do not end with a newline: a half-written or edited last line. Nothing may be
+    appended to one (the next line would be glued onto it)."""
+    bad = []
+    for p in paths:
+        try:
+            with open(p, "rb") as f:
+                if f.seek(0, os.SEEK_END) and f.seek(-1, os.SEEK_END) >= 0 and f.read(1) != b"\n":
+                    bad.append(os.path.basename(p))
+        except FileNotFoundError:
+            pass
+    return bad
+
+
 def _append_line(p, line):
     with open(p, "a") as f:
         f.write(line + "\n")
@@ -165,6 +179,8 @@ def _recover(d, goal_id, anchor, path, esc_path):
     p = cp["pending"]
     if not p:
         return
+    if _unterminated(path, esc_path):
+        raise ValueError("unterminated last line: not recovered, repair by hand")
     lines = _lines(path)
     if len(lines) == cp["sequence_count"] and (sha256(lines[-1]) if lines else None) == cp["head_hash"]:
         anchor.abort(goal_id)                                                  # nothing written: roll back
@@ -368,6 +384,7 @@ def verify(d, goal_id, anchor=None, resolver=None):
         errs += ["escalation line %d: %s" % (i + 1, x) for x in _sidecar_errors(e, r, goal_id)]
     if set(gates) - esc_ids:
         errs.append("%d gate decision(s) have no escalation record" % len(set(gates) - esc_ids))
+    errs += ["%s does not end with a newline (incomplete last line)" % n for n in _unterminated(path, esc_path)]
     errs += _anchor_errors(goal_id, anchor, lines)
     return errs
 

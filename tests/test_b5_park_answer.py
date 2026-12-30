@@ -312,6 +312,100 @@ class Interrupted(Base):
         self.assertEqual(self.box.verify(), [])
 
 
+class NoFinalNewline(Base):
+    """A record is a whole line. A non-empty log or escalations file whose last byte is not a newline fails verification: nothing is
+    approved and nothing is appended (the next line would be glued onto the last one)."""
+    FILES = ("g-001.jsonl", "g-001.escalations.jsonl")
+
+    def files(self, box):
+        out = []
+        for n in self.FILES:
+            with open(os.path.join(box.log, n), "rb") as f:
+                out.append(f.read())
+        return out
+
+    def cut(self, box, name, n=1):
+        with open(os.path.join(box.log, name), "r+b") as f:
+            f.truncate(os.fstat(f.fileno()).st_size - n)
+
+    def assert_refused(self, box):
+        before = self.files(box)
+        self.assertNotEqual(box.verify(), [])
+        d, e, rec = self.g(W, box=box)
+        self.assertEqual((d["reason_code"], d["outcome"], e, rec), ("gate_error", "park", None, None), d)
+        self.assertEqual(self.files(box), before)
+
+    def test_missing_final_newline_gives_no_approval_and_no_append(self):
+        for name in self.FILES:
+            with self.subTest(name=name):
+                box = self.new_box()
+                self.approve(box=box)
+                self.cut(box, name)
+                self.assert_refused(box)
+
+    def test_an_answer_is_not_appended_either(self):
+        for name in self.FILES:
+            with self.subTest(name=name):
+                box = self.new_box()
+                esc = self.park(box=box)
+                self.cut(box, name)
+                before = self.files(box)
+                with self.assertRaises(ValueError):
+                    self.ans(esc, "approve", box=box)
+                self.assertEqual(self.files(box), before)
+
+    def test_recovery_of_a_pending_append_never_writes_after_an_unterminated_line(self):
+        """Interrupted append whose last written line lost its newline: recovery neither appends the missing partner nor commits."""
+        real = dl._append_line
+        for name, cut in ((self.FILES[0], 1), (self.FILES[1], 1), (self.FILES[1], 20)):
+            with self.subTest(name=name, cut=cut):
+                box = self.new_box()
+                self.park(W2, box=box)                                        # both files exist
+                def crash(p, line, name=name, cut=cut, box=box):
+                    real(p, line)
+                    if p.endswith(os.sep + name):
+                        self.cut(box, name, cut)
+                        raise OSError("simulated crash")
+                dl._append_line = crash
+                try:
+                    self.assertEqual(self.g(W, box=box)[0]["reason_code"], "gate_error")
+                finally:
+                    dl._append_line = real
+                self.assert_refused(box)
+                self.assertIsNotNone(box.anchor.read("g-001")["pending"])
+
+
+class ReusableRead(Base):
+    """B0G #1 a) on persisted state: one `approve` of a content-bound `credentials` read covers re-reads of identical bytes within the
+    goal, across processes. The person answering is told so, in the question and in the answer record."""
+    C = call("Read", {"file_path": "config.json"})
+    SAYS = "re-reads of identical bytes"
+
+    def setUp(self):
+        super().setUp()
+        self.box.put("config.json", '{"setting": "demo"}')
+
+    def test_the_question_and_the_answer_record_say_that_re_reads_are_approved(self):
+        d, e, _ = self.g(self.C)
+        self.assertEqual(d["reason_code"], "rule.credentials", d)
+        self.assertIn(self.SAYS, e["question"])
+        rec = self.ans(e["escalation_id"], "approve")
+        summary = next(o["summary"] for o in rec["options"] if o["option_id"] == "approve")
+        self.assertIn(self.SAYS, summary)
+        _, w, _ = self.g(W)                                                        # a single-use action is not described that way
+        self.assertNotIn(self.SAYS, w["question"])
+
+    def test_one_approval_is_honoured_by_later_processes_until_the_bytes_change(self):
+        _, e, _ = self.g(self.C)
+        self.ans(e["escalation_id"], "approve")
+        got = [self.child(self.C) for _ in range(3)]
+        self.assertEqual([x["reason_code"] for x in got], ["human_approved"] * 3, got)
+        self.assertEqual(len({x["execution_id"] for x in got}), 3, got)
+        self.assertEqual(self.box.verify(), [])
+        self.box.put("config.json", '{"setting": "other"}')
+        self.assertEqual(self.child(self.C)["reason_code"], "rule.credentials")
+
+
 class DictState(Base):
     def test_mapping_state_is_unchanged(self):
         state = {}
