@@ -39,7 +39,8 @@ returns the raw `inputs` (the record keeps the display copy). `autonomy_policy.o
 
 **Executor contract (NOT verified: there is no production executor yet).** An executor that runs an allowed read/write must open
 each target with `open_checked(decision["inputs"][i], ...)` (or an equivalent descriptor-based open with the same identity check)
-and must refuse on any exception. Searches (`Grep`/`Glob`) are not bound this way: the gate's check is an over-approximating walk at
+and must refuse on any exception. Since 0.25.33 the open does not block, and a target that is not a regular file or a
+directory is refused. Searches (`Grep`/`Glob`) are not bound this way: the gate's check is an over-approximating walk at
 decision time; a search executor still has to confine itself (BOUNDED-SHELL.md, runner confinement).
 
 **Limits.** The check binds the object at open time only; a writer that already holds its own fd, or a second process that edits
@@ -93,6 +94,29 @@ patterns; other alias forms (8.3 short names, trailing dots/spaces on Windows) a
 **Glob pattern traversal (review: unverified).** `Glob` checked only `path`. Now the `pattern` is checked as well: a `..` component, a
 leading `~` or a NUL is `read_outside_roots` (deny, replan); an absolute pattern's literal prefix (components before the first
 glob metacharacter) is resolved and must lie inside a read root. Patterns without `..` are relative to the checked `path`.
+
+**Glob wildcard over a link (0.25.33).** Options: (a) refuse every wildcard directory component (refuses `src/*/*.py`); (b) rely on the
+observed no-follow of the real tool; (c) list the directories the components can match and refuse a link that resolves outside the read
+roots. Chosen: (c), with `**` on real directories only. Components may match more names than the tool would (extglob, `{}` left after
+expansion and a class that is not modelled exactly, such as `[^..]` or `[[:alpha:]]`, match every entry; case is ignored, so `[!l]`
+also matches `l`; dot names are matched by `*`; `?` or a class matches any non-ASCII name, since an engine may match bytes). A
+backslash is read both as a name character and as an escape, never as a separator for the walk. Limits: `**` rests on one CLI version's behaviour; matches of the last
+component are not resolved (names only); the tree can change between check and use, and Glob has no executor file list. Only
+directory and link entries count against the bound; files are iterated under the budget alone. A directory the gate (another uid)
+cannot read is skipped only when the mode bits below the read roots deny the agent too; any group or other bit counts as access
+(it may be an ACL mask, and group membership is not trusted to deny), so such a directory parks even if the agent is not in its
+group. ACLs that grant access are only seen through that mask; a literal pattern prefix the gate cannot resolve still parks.
+
+**Non-regular targets (0.25.33).** Options: non-blocking open only; refuse at decision time only. Chosen: both, so a FIFO is refused at
+the check and a swapped-in one cannot block `open_checked`. Limit: a device node swapped in after the check is refused, but the open
+itself may already have had driver side effects. An explicit search target of such a type is refused at the check; a search has no
+`open_checked`, so one swapped in afterwards is not covered. Members of a searched directory are not refused by the gate
+(`search_admits` admits regular files only).
+
+**Long dict keys (0.25.33).** Options: show the full redacted key; deny actions with long keys. Chosen: both, by length. The record
+always has the whole key. The approval question is still cut at 1000 characters with a marker, so a cut question first lists the
+argument names (every key of a nested object, and a top-level key over 64 characters) whole; names over `QUESTION_NAMES_MAX` (500,
+JSON-escaped) deny `action_too_large`, before any approval lookup. Limit: VALUES are still cut; the approver reads them in `action`.
 
 ## E4. The approver and the audit see the whole (redacted) action (finding 4, MED)
 

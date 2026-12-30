@@ -22,6 +22,8 @@ installation must lie outside every writable root and must not be writable by th
 TYPE first, content scanning is a best-effort second layer (F2); the whole canonical context is bound into the descriptor (F3)."""
 import codecs
 import errno
+import fcntl
+import functools
 import hashlib
 import ipaddress
 import json
@@ -46,6 +48,11 @@ ACTION_TEXT_MAX = 4 * safety.MAX_REDACT_INPUT * 16   # the redactor's own ceilin
 SHELL_WORDS_MAX = 64
 _BINDABLE_SHELL = re.compile(r"[A-Za-z0-9_./:+=\- ]+\Z")   # no quotes, operators, expansions, globs or control chars (B0C E2)
 _GLOB_META = re.compile(r"[*?\[\]{}]")
+# Glob tool patterns only: `@`, `+`, `!` are pattern syntax only as the extglob opener `x(`; alone they are ordinary name characters
+_GLOB_ANY = re.compile(r"[*?\[\]{}]|[@!+]\(")
+_GLOB_WIDE = re.compile(r"[{}]|[*?@!+]\(")            # a component the gate does not model: it may match every entry
+GLOB_CHECK_MAX_ENTRIES = 200000       # directories listed + directory/link entries seen by one Glob pattern check; more -> deny search_too_large
+GLOB_CHECK_MAX_ALTERNATIVES = 256     # brace alternatives of one Glob pattern; more -> deny search_too_large
 # bash 5.2 `compgen -b` + `compgen -k` on the reference host (B0D-DECISIONS.md, host evidence): a profile may not carry one of these names,
 # because the shell runs its builtin/keyword, not the bound file
 SHELL_BUILTINS = frozenset(". : [ alias bg bind break builtin caller cd command compgen complete compopt continue declare dirs disown echo "
@@ -915,10 +922,10 @@ def _target(path, budget=None):
 class _Snap:
     """One object, one fd, one byte stream (B0D-DECISIONS.md D1): the credential scan, the content hash, identity and link count all
     describe the SAME opened object."""
-    __slots__ = ("target", "regular", "nlink", "hit")
+    __slots__ = ("target", "regular", "nlink", "hit", "isdir")
 
-    def __init__(self, target, regular=False, nlink=0, hit=False):
-        self.target, self.regular, self.nlink, self.hit = target, regular, nlink, hit
+    def __init__(self, target, regular=False, nlink=0, hit=False, isdir=False):
+        self.target, self.regular, self.nlink, self.hit, self.isdir = target, regular, nlink, hit, isdir
 
 
 def _snapshot(path, cr=None, budget=None, code=False):
@@ -934,7 +941,8 @@ def _snapshot(path, cr=None, budget=None, code=False):
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            return _Snap({"path": path, "sha256": None, "dev": st.st_dev, "ino": st.st_ino}, False, st.st_nlink)
+            return _Snap({"path": path, "sha256": None, "dev": st.st_dev, "ino": st.st_ino}, False, st.st_nlink,
+                         isdir=stat.S_ISDIR(st.st_mode))
         h, keep, size = hashlib.sha256(), [], 0
         limit = cr["content_scan_max_bytes"] if cr else 0
         for chunk in iter(lambda: os.read(fd, 1 << 20), b""):
@@ -1508,6 +1516,8 @@ def confine(call, reg, ctx, local=None, out=None):
             typ = op == "read" and cred_type(both, cr, allowed)
             snap = (_snapshot(real, cr if op == "read" and not typ else None, budget, code_kv(both, cr))
                     if op in ("read", "write") else None)
+            if snap and snap.target["ino"] is not None and not (snap.regular or snap.isdir):   # FIFO, device: opening may block
+                raise ValueError("a read or write target must be a regular file or a directory")
             if op == "write" and links is None:
                 links = _harness_links(roots, cwd, budget.check, c["harness_links"])
             if op == "write" and (_protected_any(both, roots, c, links) or (snap.regular and snap.nlink > 1)   # D-156: + harness link targets
@@ -1521,6 +1531,8 @@ def confine(call, reg, ctx, local=None, out=None):
                 caps.add(cred)
             if op in ("read", "write"):
                 inputs.append(snap.target)                                      # the object classified above, not a re-capture
+            if op in ("search", "list") and _stat(real) is not None and not (_isfile(real) or _isdir(real)):   # an explicit path is opened
+                raise ValueError("a search or list target must be a regular file or a directory")
             if op == "search":
                 sc, ex = _search_caps(both, allowed, c, cr, budget, _pruner(roots["workdir"][0], prune), klass)
                 caps |= sc
@@ -1532,7 +1544,8 @@ def confine(call, reg, ctx, local=None, out=None):
         if op == "search":
             raise SearchTooLarge("search exceeded the confine budget: narrow the path")
         raise
-    if op == "list" and "pattern" in args and _pattern_escapes(args["pattern"], _resolve(given[0], cwd)[1] if given else cwd, allowed):
+    if op == "list" and "pattern" in args and _pattern_escapes(args["pattern"], _resolve(given[0], cwd)[1] if given else cwd, allowed, budget,
+                                                                 _agent(ctx["agent"])):
         caps.add(c["outside_capability"][op])
     if op == "search":
         out["excludes"] = sorted(excludes)
@@ -1556,24 +1569,262 @@ def _multiply_linked(real):
     return stat.S_ISREG(st.st_mode) and st.st_nlink > 1
 
 
-def _pattern_escapes(pat, base, allowed):
-    """Glob pattern: a `..` component, `~` or NUL may leave the checked path -> outside; the literal prefix (components before the first
-    glob metacharacter), taken from `base` (the listed directory) when relative, must resolve inside a read root. NOT covered: a
-    symlink matched by a component that has a metacharacter (BACKLOG)."""
+def _brace_group(pat):
+    """-> (start, end, alternatives) of the first closing `{...}` group with a comma of its own, else None."""
+    stack = []
+    for i, ch in enumerate(pat):
+        if ch == "{":
+            stack.append((i, []))
+        elif ch == "," and stack:
+            stack[-1][1].append(i)
+        elif ch == "}" and stack:
+            start, commas = stack.pop()
+            if commas:
+                cuts = [start] + commas + [i]
+                return start, i, [pat[a + 1:b] for a, b in zip(cuts, cuts[1:])]     # trunc-ok: every alternative is kept
+    return None
+
+
+def _brace_expand(pat):
+    """Every brace alternative of `pat` (an alternative may hold `/`, `..` or start a path). Over the bound -> SearchTooLarge."""
+    done, todo = [], [pat]
+    while todo:
+        p = todo.pop()
+        group = _brace_group(p)
+        if group is None:
+            done.append(p)
+            continue
+        start, end, alts = group
+        todo.extend(p[:start] + a + p[end + 1:] for a in alts)                     # trunc-ok: substitution, once per alternative
+        if len(done) + len(todo) > GLOB_CHECK_MAX_ALTERNATIVES:
+            raise SearchTooLarge("glob pattern has more than GLOB_CHECK_MAX_ALTERNATIVES brace alternatives: narrow the pattern")
+    return done
+
+
+def _pattern_escapes(pat, base, allowed, budget, agent):
+    """Glob pattern -> True when it may reach outside the read roots `allowed`. Checked per brace alternative, in two readings when
+    there is a backslash: as written (an ordinary name character, never a separator) and with the escapes removed. A `..` component,
+    `~` or NUL, and the literal prefix (components before the first pattern syntax), taken from `base` (the listed directory) when
+    relative, must resolve inside; both are also checked with every backslash read as `/`. Every later directory component is then matched against the
+    filesystem (_glob_walk; `agent` = (uid, gids), for directories the gate cannot read). Limits: `**` is taken not to follow links, and matches of the LAST component are not resolved (they are
+    names in a directory inside the roots). Over GLOB_CHECK_MAX_ENTRIES or the budget -> SearchTooLarge."""
     if not (isinstance(pat, str) and len(pat) <= PATH_ARG_MAX):
         raise ValueError("a glob pattern must be a string of at most PATH_ARG_MAX characters")
-    parts = pat.replace("\\", "/").split("/")
-    if "\0" in pat or pat.startswith("~") or ".." in parts:
+    if "\0" in pat:
         return True
-    lit = []
-    for part in parts:
-        if _GLOB_META.search(part):
-            break
-        lit.append(part)
-    if not (os.path.isabs(pat) or lit):
-        return False                        # nothing literal to resolve: the listed directory itself is checked as the path argument
-    real = _realpath(os.path.join(base, "/".join(lit)) if not os.path.isabs(pat) else "/".join(lit) or "/")
-    return not any(_within(real, r) for r in allowed)
+    variants = [pat] + ([re.sub(r"\\(.)", r"\1", pat)] if "\\" in pat else [])
+    walks = {}                                             # (start, directory components) -> None: ordered, without repeats
+    for alt in (a for v in variants for a in _brace_expand(v)):
+        if alt.startswith("~"):
+            return True
+        # backslash as `/` first: only to refuse; the walk uses the components split on `/` alone
+        for text in dict.fromkeys((alt.replace("\\", "/"), alt)):
+            parts = text.split("/")
+            if ".." in parts:
+                return True
+            lit = []
+            for part in parts:
+                if _GLOB_ANY.search(part):
+                    break
+                lit.append(part)
+            if os.path.isabs(text):
+                start = _realpath("/".join(lit) or "/")
+            else:
+                start = _realpath(os.path.join(base, "/".join(lit))) if lit else base
+            inside = any(_within(start, r) for r in allowed)
+            if not inside and (lit or os.path.isabs(text)):
+                return True
+        if not inside:
+            continue                                       # the listed directory itself is checked as the path argument
+        rest = [c for c in parts[len(lit):] if c not in ("", ".")]                  # trunc-ok: the components after the prefix
+        dirs = tuple(rest[:-1])                                                     # trunc-ok: the last one only yields names
+        if any(c != "**" for c in dirs):                   # `**` alone cannot go through a link: nothing to look at
+            walks[(start, dirs)] = None
+    seen_entries = [0]
+    try:
+        return any(_glob_walk(start, dirs, allowed, budget, seen_entries, agent) for start, dirs in walks)
+    except BudgetExceeded:
+        raise SearchTooLarge("glob pattern check exceeded the confine budget: narrow the pattern")
+
+
+@functools.lru_cache(maxsize=256)
+def _wild_tokens(comp):
+    """A pattern component of `*`, `?`, `[...]` and plain characters -> a tuple of tokens ("*", "?", a character, or (negated, ranges)
+    for a class). None when a class is not modelled exactly (unclosed, `^`, a backslash or `[` inside, a reversed range)."""
+    out, i = [], 0
+    while i < len(comp):
+        if comp[i] != "[":
+            out.append(comp[i])
+            i += 1
+            continue
+        neg = comp[i + 1:i + 2] == "!"                                              # trunc-ok: one character look-ahead
+        first = i + 1 + neg
+        end = comp.find("]", first + 1)                                             # a leading `]` is a member
+        if end < 0:
+            return None
+        body = comp[first:end]                                                      # trunc-ok: the whole class body
+        if body.startswith("^") or "\\" in body or "[" in body:
+            return None
+        ranges, j = [], 0
+        while j < len(body):
+            if j + 2 < len(body) and body[j + 1] == "-":
+                lo, hi, j = body[j], body[j + 2], j + 3
+                if lo > hi:
+                    return None
+            else:
+                lo, hi, j = body[j], body[j], j + 1
+            ranges.append((lo, hi))
+        out.append((neg, tuple(ranges)))
+        i = end + 1
+    return tuple(out)
+
+
+def _one(token, ch):
+    """Whether the `?`, class or character `token` may match `ch`, either case."""
+    if token == "?":
+        return True
+    forms = (ch, ch.lower(), ch.upper())
+    if isinstance(token, str):
+        return token == ch or token.lower() == forms[1] or token.upper() == forms[2]
+    neg, ranges = token
+    return any(any(lo <= f <= hi for lo, hi in ranges if len(f) == 1) != neg for f in forms)
+
+
+def _wild_match(comp, name):
+    """Whether a component of `*`, `?`, `[...]` and plain characters may match `name`: wider than any engine (case ignored, `*` and a
+    class match a leading dot, a name equal to the component matches). A class that is not modelled, and `?` or a class against a
+    non-ASCII name (an engine may match bytes), match. No regex: the time is bounded by len(comp) * len(name)."""
+    toks = _wild_tokens(comp)
+    if toks is None or comp == name or (not name.isascii() and ("?" in comp or "[" in comp)):
+        return True
+    if len(toks) - toks.count("*") > len(name):
+        return False
+    i = j = 0
+    star, mark = -1, 0
+    while i < len(name):
+        t = toks[j] if j < len(toks) else None
+        if t == "*":
+            star, mark, j = j, i, j + 1
+        elif t is not None and _one(t, name[i]):
+            i, j = i + 1, j + 1
+        elif star >= 0:
+            mark += 1
+            i, j = mark, star + 1
+        else:
+            return False
+    return all(t == "*" for t in toks[j:])                  # trunc-ok: the unconsumed rest of the component
+
+
+def _agent_denied(path, agent, roots, listing=False):
+    """True only when the mode bits show that the agent cannot get through `path`: an ancestor of its realpath, strictly below one of
+    `roots`, that it may not search (the roots and above are taken as reachable), or, with `listing`, a directory it may not both read
+    and search. For a non-owner any group or other bit counts as access (the group
+    bits are also the ACL mask). Uid 0, or anything that cannot be examined, -> False."""
+    uid, gids = agent
+
+    def lacks(st, usr):
+        if st.st_uid == uid:
+            return not st.st_mode & usr
+        return not st.st_mode & ((usr >> 3) | (usr >> 6))
+
+    if uid == 0:
+        return False
+    real = os.path.realpath(path)
+    d, above = os.path.dirname(real), []
+    while any(d != r and _within(d, r) for r in roots):
+        above.append(d)
+        d = os.path.dirname(d)
+    try:
+        if any(lacks(os.stat(a), stat.S_IXUSR) for a in reversed(above)):
+            return True
+        if not listing:
+            return False
+        st = os.stat(real)
+    except OSError:
+        return False
+    return lacks(st, stat.S_IRUSR) or lacks(st, stat.S_IXUSR)
+
+
+def _dir_id(path, agent, roots):
+    """-> (st_dev, st_ino) when `path`, links followed, is a directory, else None. A link loop, an over-long name, or a path the gate
+    and the agent are both refused (_agent_denied) is no directory; any other error raises (the gate parks)."""
+    try:
+        st = os.stat(path)
+    except OSError as e:
+        if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG):
+            return None
+        if e.errno in (errno.EACCES, errno.EPERM) and _agent_denied(path, agent, roots):
+            return None
+        raise
+    return (st.st_dev, st.st_ino) if stat.S_ISDIR(st.st_mode) else None
+
+
+def _glob_walk(start, dirs, allowed, budget, count, agent):
+    """Follow the directory components `dirs` of a pattern from `start` -> True when one of them may enter a directory whose realpath
+    is outside `allowed`. `count` = [directories listed + directory and link entries seen], shared by the whole check: other entries
+    cannot be entered, so they only cost time (the budget)."""
+    def add(n):
+        count[0] += n
+        if count[0] > GLOB_CHECK_MAX_ENTRIES:
+            raise SearchTooLarge("glob pattern check listed more than GLOB_CHECK_MAX_ENTRIES entries: narrow the pattern")
+
+    def entries(d):
+        """The directory and link entries of `d`."""
+        budget.check()
+        try:
+            with os.scandir(d) as it:
+                add(1)
+                for n, e in enumerate(it, 1):
+                    if n % 1024 == 0:
+                        budget.check()
+                    if e.is_symlink() or e.is_dir(follow_symlinks=False):
+                        add(1)
+                        yield e
+        except OSError as e:                                # cannot list what the agent may be able to: raise (the gate parks)
+            if e.errno in (errno.EACCES, errno.EPERM) and _agent_denied(d, agent, allowed, listing=True):
+                return
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                raise
+
+    frontier = {_dir_id(start, agent, allowed): start}
+    frontier.pop(None, None)
+    for comp in dirs:
+        nxt, walked = {}, set()
+        for ident, d in frontier.items():
+            if comp == "**":                                # every real directory below, itself included; links are not entered
+                stack = [(ident, d)]
+                while stack:
+                    i, x = stack.pop()
+                    if i in walked:
+                        continue
+                    walked.add(i)
+                    nxt[i] = x
+                    for e in entries(x):
+                        if e.is_dir(follow_symlinks=False):
+                            sub = _dir_id(e.path, agent, allowed)
+                            if sub is not None:
+                                stack.append((sub, e.path))
+                continue
+            if not _GLOB_ANY.search(comp):
+                found = [os.path.join(d, comp)]
+            elif _GLOB_WIDE.search(comp):
+                found = [e.path for e in entries(d)]
+            else:                                           # `*`, `?` and `[...]`
+                found = []
+                for e in entries(d):
+                    budget.check()
+                    if _wild_match(comp, e.name):
+                        found.append(e.path)
+            for p in found:
+                budget.check()
+                sub = _dir_id(p, agent, allowed)
+                if sub is None:
+                    continue
+                if not any(_within(_realpath(p), r) for r in allowed):
+                    return True
+                nxt[sub] = p
+        frontier = nxt
+    return False
 
 
 def _pruner(repo, prefixes):
@@ -2295,6 +2546,8 @@ def open_checked(target, flags=os.O_RDONLY, mode=0o600):
     decide()["inputs"]: {path (a realpath), sha256, dev, ino}. Walks the path from `/` one component at a time with O_NOFOLLOW (a component
     that became a symlink fails), opens the last component with O_NOFOLLOW (O_CREAT|O_EXCL when the target was absent at check time),
     then fstat-compares (st_dev, st_ino), refuses a write to a multiply-linked file and, when the fd is readable, re-hashes the content.
+    The open never blocks (O_NONBLOCK, cleared before return unless asked for), so a FIFO swapped in after the check is refused. A
+    device node swapped in is refused too, but opening it may already have had driver side effects.
     O_TRUNC is applied only after the checks. -> an fd; raises TargetChanged/OSError (the executor must refuse the call)."""
     path = target["path"]
     if not (isinstance(path, str) and os.path.isabs(path) and os.path.realpath(path) == path):
@@ -2309,7 +2562,7 @@ def open_checked(target, flags=os.O_RDONLY, mode=0o600):
         if not write:
             raise TargetChanged("target was absent when checked")
         f |= os.O_CREAT | os.O_EXCL
-    fd = _walk_open(path, f, mode)
+    fd = _walk_open(path, f | os.O_NONBLOCK, mode)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -2325,6 +2578,8 @@ def open_checked(target, flags=os.O_RDONLY, mode=0o600):
                 off += len(chunk)
             if h.hexdigest() != target["sha256"]:
                 raise TargetChanged("target content changed since the check")
+        if not flags & os.O_NONBLOCK:
+            fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
         if write and flags & os.O_TRUNC:
             os.ftruncate(fd, 0)
         return fd
@@ -2398,7 +2653,7 @@ def too_large(o):
 
 
 def display(o):
-    """Copy of a descriptor safe to persist and show: every string IN FULL with secret-shaped spans redacted (B0C E4). Only a string
+    """Copy of a descriptor safe to persist and show: every string (keys included) IN FULL with secret-shaped spans redacted (B0C E4). Only a string
     beyond the redactor's ceiling (ACTION_TEXT_MAX) becomes {sha256, length, omitted}: it cannot be redacted safely."""
     if isinstance(o, str):
         if len(o) > ACTION_TEXT_MAX:
@@ -2406,8 +2661,13 @@ def display(o):
                     "omitted": "longer than ACTION_TEXT_MAX; identity only"}
         return safety.redact_text(o)
     if isinstance(o, dict):
-        return {(safety.redact_text(k) if len(k) <= 64 else "key-" + hashlib.sha256(k.encode()).hexdigest()[:16]): display(v)  # trunc-ok: id
-                for k, v in o.items()}
+        out = {}
+        for k, v in o.items():
+            shown = safety.redact_text(k)                   # every key in full: the approver must see it
+            if shown in out:                                # one value would vanish from what is shown: refuse (the gate parks)
+                raise ValueError("two keys display identically")
+            out[shown] = display(v)
+        return out
     if isinstance(o, (list, tuple)):
         return [display(x) for x in o]
     return o

@@ -35,6 +35,7 @@ from core import autonomy_check, autonomy_codes as codes, autonomy_policy as pol
 
 _COND_OF = {c: cond for cond, cs in codes.CONDITION_CODES.items() for c in cs}
 QUESTION_MAX = 1000
+QUESTION_NAMES_MAX = 500     # argument names (header names) of one action, as the question shows them; more -> deny action_too_large
 _MISSING = object()
 ESCALATION_IDS_MAX = 64         # escalation.schema.json evidence_ids maxItems (H1C-DECISIONS.md C5 #6: checked before the put)
 
@@ -78,6 +79,8 @@ def _decide(call, grants, reg, gate_state, ctx):
     hits = sorted((c for c in caps if deny[c]), key=lambda c: (c != pol.UNBOUNDED, codes.RULE_CLASSES.index(deny[c]), c))
     if not hits:
         return res("within_policy")
+    if len(_names((action or {}).get("args"))) > QUESTION_NAMES_MAX:     # an approval question could not show them: never asked
+        return res("action_too_large")
     st = gate_state.get((goal, fp))
     stored = st.get("capabilities") if isinstance(st, dict) else None
     if isinstance(st, dict) and stored != sorted(caps) and (st.get("status") != "open" or isinstance(stored, list)):
@@ -124,6 +127,20 @@ def decide(call, grants, registry, gate_state, ctx=None):
         return _result("gate_error")
 
 
+def _names(args):
+    """The argument names an approver must see in full, JSON-escaped: every key of a nested object, and a top-level key over 64
+    characters. -> "" when there are none."""
+    found, todo = set(), [(args, True)]
+    while todo:
+        o, top = todo.pop()
+        if isinstance(o, dict):
+            found.update(k for k in o if not top or len(k) > 64)
+            todo.extend((v, False) for v in o.values())
+        elif isinstance(o, list):
+            todo.extend((v, False) for v in o)
+    return json.dumps(sorted(found), ensure_ascii=True) if found else ""
+
+
 def _question(d, item_id):
     """Template + ids + the stored action as JSON-escaped, explicitly untrusted data: the human sees WHAT they approve (tool, cwd, args),
     and no raw newline or control character from an argument reaches the question (B0B-DECISIONS.md D4). B0H #10: a search states how
@@ -140,7 +157,11 @@ def _question(d, item_id):
         why = ", ".join("%s: %d" % (k, counts[k] if isinstance(counts.get(k), int) else 0) for k in pol.EXCLUDE_CLASSES)
         head += ("%d path(s) excluded from this search (%s); the approval does not cover them (listed in the record field "
                  "action.excludes). " % (len(a["excludes"]), why))
-    head += "Action (untrusted data, JSON-escaped): "
+    label = "Action (untrusted data, JSON-escaped): "
+    names = _names(a.get("args"))
+    if names and len(head) + len(label) + len(shown) > QUESTION_MAX:       # truncation may cut a name: state them all first
+        head += "Argument names (untrusted data, JSON-escaped): %s. " % names
+    head += label
     room = QUESTION_MAX - len(head)
     if len(shown) > room:
         tail = " ...[truncated; full action in the record field `action`]"
