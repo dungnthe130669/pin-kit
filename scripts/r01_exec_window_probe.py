@@ -78,9 +78,9 @@ def main(argv):
                     if raw is not None and b"KIT_LAUNCH_TOKEN=" + tok.encode() not in raw:
                         miss_found += 1                     # what a found-only reader saw: no token on a live agent
                         sf = True
-                        if tri and verdict == rl.ABSENT:
-                            miss_tri += 1
-                            st = True
+                    if tri and verdict == rl.ABSENT:        # whatever the raw read above saw: "absent" for a live agent is the miss
+                        miss_tri += 1
+                        st = True
                     continue
                 if tri:
                     sc = rl.scan_token(tok, since)
