@@ -111,7 +111,7 @@ class Classify(unittest.TestCase):
                 mock.patch.object(rl, "_real_uid", side_effect=lambda p: os.getuid() + 1 if int(p) == self.pr.pid else real_uid(p)):
             sc = rl.scan_token(self.t, self.since)
         self.assertNotIn(self.pr.pid, pids(sc.indeterminate))
-        self.assertNotIn(self.pr.pid, sc.found)
+        self.assertNotIn(self.pr.pid, pids(sc.found))
 
     def test_empty_environ_of_a_foreign_uid_is_absent(self):
         real_uid = rl._real_uid
@@ -189,11 +189,11 @@ class EnvironFlicker(unittest.TestCase):
 
     def test_token_then_one_empty_reread_is_found(self):
         with flicker_view(self.pr.pid, lambda i: i == 2):
-            self.assertEqual(rl.scan_token(self.t, self.since).found, [self.pr.pid])
+            self.assertEqual(rl.scan_token(self.t, self.since).found, [rl.ident(self.pr.pid)])
 
     def test_alternating_empty_reads_are_found(self):
         with flicker_view(self.pr.pid, lambda i: i % 2 == 0):
-            self.assertIn(self.pr.pid, rl.scan_token(self.t, self.since).found)
+            self.assertIn(self.pr.pid, pids(rl.scan_token(self.t, self.since).found))
         with flicker_view(self.pr.pid, lambda i: i % 2 == 0):
             self.assertFalse(rl.settled(terminal(self.t, epoch=self.since)))
 
@@ -201,7 +201,7 @@ class EnvironFlicker(unittest.TestCase):
         with flicker_view(self.pr.pid, lambda i: i % 2 == 0):
             rest = rl.kill_token(self.t, grace=2.0, since=self.since)
         self.assertIsNotNone(self.pr.wait(timeout=10))
-        self.assertEqual(rest.found + pids(rest.indeterminate), [])
+        self.assertEqual(rest.found + rest.indeterminate, [])
 
     def test_token_then_persistently_empty_is_indeterminate(self):
         with flicker_view(self.pr.pid, lambda i: i >= 2):
@@ -210,7 +210,7 @@ class EnvironFlicker(unittest.TestCase):
         with flicker_view(self.pr.pid, lambda i: i >= 2):
             sc = rl.scan_token(self.t, self.since)
         self.assertIn(self.pr.pid, pids(sc.indeterminate))
-        self.assertNotIn(self.pr.pid, sc.found)
+        self.assertNotIn(self.pr.pid, pids(sc.found))
 
     def test_seen_token_is_not_overruled_by_the_launch_filter(self):
         with flicker_view(self.pr.pid, lambda i: i >= 2):
@@ -296,7 +296,7 @@ class Settled(unittest.TestCase):
         with environ_view(self.pr.pid) as view:
             self.assertFalse(rl.settled(terminal(self.t)))
             view["exec_done"] = True
-            self.assertEqual(rl.scan_token(self.t).found, [self.pr.pid])          # exec completed: the token is visible
+            self.assertEqual(rl.scan_token(self.t).found, [rl.ident(self.pr.pid)])          # exec completed: the token is visible
             self.assertFalse(rl.settled(terminal(self.t)))
 
     def test_indeterminate_that_resolves_to_absent_settles(self):
@@ -528,6 +528,55 @@ def verify_view(pid, data=b""):
         yield sent
 
 
+@contextmanager
+def reused_after(pid, name):
+    """Once rl.<name>() has returned, `pid` belongs to someone else: other start ticks, an environment without the token."""
+    real_call, real_env, real_ticks, gone = getattr(rl, name), rl._read_environ, rl.proc_ticks, []
+
+    def call(*a, **k):
+        r = real_call(*a, **k)
+        gone.append(1)
+        return r
+
+    def env(p):
+        return b"OTHER=1\0" if gone and int(p) == pid else real_env(p)
+
+    def ticks(p):
+        t = real_ticks(p)
+        return t + 1000 if gone and int(p) == pid and t is not None else t
+    with mock.patch.object(rl, name, call), mock.patch.object(rl, "_read_environ", env), mock.patch.object(rl, "proc_ticks", ticks):
+        yield
+
+
+class ReusedPid(unittest.TestCase):
+    """The identity held and recorded as proven is the one whose environment was read, never the next user of its PID."""
+    def setUp(self):
+        self.t = os.urandom(16).hex()
+        self.pr = spawn(self.t)
+        time.sleep(0.2)                                               # test setup only: let `sleep` finish its own exec
+        self.proved = rl.ident(self.pr.pid)
+        self.root = tmp()
+
+    def tearDown(self):
+        self.pr.kill()
+        self.pr.wait()
+
+    def test_a_pid_reused_after_the_scan_is_not_held_recorded_or_signalled(self):
+        p = orphan(self.root, "r1", self.t, epoch=bound_passed())
+        with reused_after(self.pr.pid, "scan_token"):
+            rows = rl.recover(self.root, {})
+        self.assertEqual((rows[0]["action"], rows[0].get("state")), ("reconciled", "lost"))
+        self.assertNotIn("proven", rl.read_json(p.state)["launch"])
+        self.assertIsNone(self.pr.poll())
+
+    def test_a_pid_reused_after_the_kill_result_is_recorded_as_the_process_that_was_read(self):
+        p = orphan(self.root, "r1", self.t, epoch=bound_passed())
+        with verify_view(self.pr.pid), reused_after(self.pr.pid, "kill_token"):
+            rl.recover(self.root, {})
+        self.assertEqual(rl.read_json(p.state)["launch"]["proven"], [self.proved])
+        self.assertIsNone(self.pr.poll())
+
+
 class ProvenSurvivor(unittest.TestCase):
     """A process proven to carry the token that is still running after the kill keeps the run unfinalized, whatever the check right
     before the signal said about it."""
@@ -579,7 +628,7 @@ class ProvenSurvivor(unittest.TestCase):
                 return real(*a, **k) if len(scans) == 1 else rl.TokenScan([], [])
             with mock.patch.object(rl, "scan_token", once):
                 rest = rl.kill_token(self.t, grace=0.2, since=self.since)
-        self.assertEqual(rest.found, [self.pr.pid])
+        self.assertEqual(rest.found, [rl.ident(self.pr.pid)])
         self.assertIsNone(self.pr.poll())
 
     def test_the_caller_timeout_still_holds_for_an_unverifiable_found_pid(self):
@@ -696,7 +745,7 @@ class KillToken(unittest.TestCase):
         with environ_view(self.pr.pid, empty_reads=3 * (rl.EXEC_WINDOW_RETRIES + 1)):
             rest = rl.kill_token(self.t, grace=2.0, since=self.since)
         self.assertIsNotNone(self.pr.wait(timeout=10))
-        self.assertNotIn(self.pr.pid, rest.found + pids(rest.indeterminate))
+        self.assertNotIn(self.pr.pid, pids(rest.found + rest.indeterminate))
 
     def test_deadline_stops_the_wait_on_an_indeterminate_pid(self):
         with environ_view(self.pr.pid):

@@ -84,7 +84,7 @@ def main(argv):
                     continue
                 if tri:
                     sc = rl.scan_token(tok, since)
-                    found, indet = sc.found, sc.indeterminate
+                    found, indet = [e["pid"] for e in sc.found], sc.indeterminate
                 else:
                     found, indet = rl.token_pids(tok), []
                 if pr.poll() is not None:

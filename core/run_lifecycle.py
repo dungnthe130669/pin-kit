@@ -228,7 +228,7 @@ TokenScan = collections.namedtuple("TokenScan", "found indeterminate")
 
 
 def _classify(pid, needle, since):
-    """-> FOUND | ABSENT | (INDETERMINATE, why, ticks) for one /proc entry; the table is in docs/R01-INDETERMINATE.md.
+    """-> (FOUND, ticks) | ABSENT | (INDETERMINATE, why, ticks) for one /proc entry; the table is in docs/R01-INDETERMINATE.md.
     FOUND needs a token read bracketed by two stat() reads with equal start ticks. ABSENT only on proof (gone, zombie, kernel
     thread, started before the launch, a readable environ without the token, another real uid); an EMPTY environ of a live own-uid
     process (execve in flight, exiting, cleared) or an own-uid PermissionError is INDETERMINATE, never absent, and once the token
@@ -280,7 +280,7 @@ def _classify(pid, needle, since):
                 if state2 == "Z" or ticks2 != ticks:
                     return ABSENT                               # that incarnation is gone (pid reuse)
                 if needle in b"\0" + env2 + b"\0":
-                    return FOUND
+                    return FOUND, ticks
                 if env2:
                     return ABSENT                               # readable proof of another environment
         if not saw and why in (None, "unreadable") and _real_uid(pid) != os.getuid():
@@ -291,8 +291,8 @@ def _classify(pid, needle, since):
 
 
 def scan_token(token, since=None):
-    """R01 tri-state launch-token scan -> TokenScan(found=[pid], indeterminate=[{"pid","ticks","why"}]).
-    found: live non-zombie pids whose environment carries EXACTLY this launch token (128 random bits recorded in state.json BEFORE the
+    """R01 tri-state launch-token scan -> TokenScan(found=[{"pid","ticks"}], indeterminate=[{"pid","ticks","why"}]).
+    found: live non-zombie processes (ticks: those that bracketed the environment read) whose environment carries EXACTLY this launch token (128 random bits recorded in state.json BEFORE the
     agent is spawned: no name/cmdline pattern, no way to hit an unrelated process). indeterminate: live own-uid processes whose
     environment cannot be read as proof either way (empty while an execve is in flight, or unreadable); callers must NOT treat them
     as gone (settled/_reconcile/kill_token keep the run unsettled up to indeterminate_bound()). `since` = launch epoch: processes
@@ -305,8 +305,8 @@ def scan_token(token, since=None):
         if not entry.isdigit():
             continue
         r = _classify(entry, needle, since)
-        if r == FOUND:
-            found.append(int(entry))
+        if r[0] == FOUND:
+            found.append({"pid": int(entry), "ticks": r[1]})
         elif r != ABSENT:
             pending[entry] = r
     for _ in range(EXEC_WINDOW_RETRIES):
@@ -315,19 +315,19 @@ def scan_token(token, since=None):
         time.sleep(EXEC_WINDOW_SLEEP_S)
         for entry in sorted(pending):
             r = _classify(entry, needle, since)
-            if r == FOUND:
-                found.append(int(entry))
-            if r in (FOUND, ABSENT):
+            if r[0] == FOUND:
+                found.append({"pid": int(entry), "ticks": r[1]})
+            if r == ABSENT or r[0] == FOUND:
                 del pending[entry]
             else:
                 pending[entry] = r
-    return TokenScan(sorted(found), [{"pid": int(e), "ticks": r[2], "why": r[1]} for e, r in sorted(pending.items(), key=lambda kv: int(kv[0]))])
+    return TokenScan(sorted(found, key=lambda e: e["pid"]), [{"pid": int(e), "ticks": r[2], "why": r[1]} for e, r in sorted(pending.items(), key=lambda kv: int(kv[0]))])
 
 
 def token_pids(token, since=None):
     """Only the FOUND part of scan_token() (pids proven to carry the token). Never use it alone for a "gone"/settled decision:
     an empty result does not mean no agent runs (see scan_token().indeterminate)."""
-    return scan_token(token, since).found
+    return [e["pid"] for e in scan_token(token, since).found]
 
 
 def kill_token(token, grace=KILL_GRACE_S, since=None, expect=(), deadline=None):
@@ -344,13 +344,15 @@ def kill_token(token, grace=KILL_GRACE_S, since=None, expect=(), deadline=None):
     proven = set(ids)                                                     # held: those plus whatever any scan reported as found
 
     def alive(identities):
-        return sorted({pid for pid, ticks in identities if is_alive({"pid": pid, "ticks": ticks})})
+        return {(pid, ticks) for pid, ticks in identities if is_alive({"pid": pid, "ticks": ticks})}
 
     def look():
         sc = scan_token(token, since)
-        proven.update((pid, proc_ticks(pid)) for pid in sc.found)
-        found = sorted(set(sc.found) | set(alive(proven)))
-        return TokenScan(found, [e for e in sc.indeterminate if e["pid"] not in found])
+        seen = {(e["pid"], e["ticks"]) for e in sc.found}
+        proven.update(seen)
+        found = [{"pid": pid, "ticks": ticks} for pid, ticks in sorted(seen | alive(proven))]
+        pids = {e["pid"] for e in found}
+        return TokenScan(found, [e for e in sc.indeterminate if e["pid"] not in pids])
 
     sc = look()
     for sig, wait_s in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
@@ -358,15 +360,19 @@ def kill_token(token, grace=KILL_GRACE_S, since=None, expect=(), deadline=None):
             return sc
         hit, end = set(), now() + wait_s
         while True:
-            for pid in sc.found + [e["pid"] for e in sc.indeterminate]:
+            found_pids = [e["pid"] for e in sc.found]
+            for pid in found_pids + [e["pid"] for e in sc.indeterminate]:
                 if pid in hit:
                     continue
-                ticks = proc_ticks(pid)                       # taken BEFORE the proof, so the identity remembered is the proven one
+                ticks = proc_ticks(pid)                       # only to match an identity already proven
                 if not ((pid, ticks) in ids and is_alive({"pid": pid, "ticks": ticks})):
-                    if pid not in sc.found or _classify(str(pid), needle, since) != FOUND:
+                    if pid not in found_pids:
                         continue
-                    ids.add((pid, ticks))                     # proven once: stays signallable if it reads empty later
-                    proven.add((pid, ticks))
+                    r = _classify(str(pid), needle, since)
+                    if r[0] != FOUND:
+                        continue
+                    ids.add((pid, r[1]))                      # proven once: stays signallable if it reads empty later
+                    proven.add((pid, r[1]))
                 hit.add(pid)
                 try:
                     os.kill(pid, sig)
@@ -1514,7 +1520,7 @@ def _reconcile(root, name, cfg, forced, reason, expect, deadline=None):
             rest = kill_token(lt, since=launch_epoch(st), expect=[ag] if ag and ag.get("pid") is not None else (), deadline=deadline)
             if rest.found:                                    # proven to be the agent and still running: recorded, so that a later
                 seen = [e for e in st["launch"].get("proven") or () if is_alive(e)]      # call that reads it differently keeps it
-                seen += [e for e in ({"pid": q, "ticks": proc_ticks(q)} for q in rest.found) if e not in seen]
+                seen += [e for e in rest.found if e not in seen]
                 st["launch"] = dict(st["launch"], proven=seen)
                 save_state(p, st)
             if rest.found or proven_alive(st):

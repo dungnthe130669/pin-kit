@@ -2,6 +2,10 @@
 
 > `<private-sha>` / `<private-ci-run>` mark a commit / CI run of the project's private history (not reproducible here).
 
+## 0.25.37
+- **A reused PID could be recorded as the agent.** The start ticks of a process found by the launch-token scan were read after the scan had proven it, so if it exited and its PID was reused in between, the unrelated process was recorded in `launch.proven` and the run stayed unfinalized while that process lived, past every bound. The pid and start ticks now come from the read that proved the token.
+- **Shape change:** `scan_token().found` and the result of `kill_token` hold `{"pid","ticks"}` entries instead of bare pids; `token_pids` still returns pids.
+
 ## 0.25.36
 Autonomy layer: the goal loop, run end to end on a scripted mock agent (first part of plan step B7). **New module; no gate change; no registry change (`policy_revision` unchanged).**
 - **`goal_loop.run_goal`** (`core/goal_loop.py`) drives an approved plan: it finds missing evidence kinds, tries up to two gather strategies (`search_workdir`, then `fetch_url`), checks the gap after each, and declares the research exhausted only from what the decision log and evidence store show. Its decisions are decision log records with options, the chosen one, a reason and evidence ids; an id that does not resolve in the goal's store is refused.
