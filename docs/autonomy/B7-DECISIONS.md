@@ -88,11 +88,17 @@ this comes from the hook input. `--step`, `--log-dir`, `--checkpoint-dir`, `--ev
 are the work directory or lie in it (symlinks resolved). The event's `cwd` must lie in the work directory. Each call goes through
 `autonomy_roles.gate_step` with `PERSISTED` state; the tool name is passed unchanged.
 
+Before the gate, under the lock of D11, the whole evidence store must verify (`Store.verify()`), else the call is blocked and no
+approval is consumed: the gate itself checks the items its records cite, so a damaged item nothing cites would pass it. The gate
+checks who may write the store (`autonomy_gate.store_errors`) before it allows anything. This is a full read of the store on every
+call. An event that holds `NaN`, `Infinity` or `-Infinity` anywhere is refused as `bad_input`; they are not JSON. Other users of
+`core/hook_contract.py` are unchanged.
+
 ## D9. Answers
 Exit 0 with no output only for `allow` of the whole call. The hook never emits a permission decision, so the client's permission
 rules still apply. Everything else is exit 2 with one line of codes: `blocked <outcome> <reason_code> [partial] [question <id>]`,
 or `blocked refused <code>` before the gate (`bad_args`, `bad_input`, `path_in_workdir`, `cwd_outside_workdir`,
-`step_unreadable`, `error`). A search the gate admits only partially is blocked, because a hook cannot narrow what the tool reads.
+`step_unreadable`, `store_unverified`, `error`). A search the gate admits only partially is blocked, because a hook cannot narrow what the tool reads.
 
 ## D10. Parked calls
 The first such call records one question; the same call again reports the same id. A human answers with `autonomy_gate.answer`
@@ -100,7 +106,8 @@ The first such call records one question; the same call again reports the same i
 the call was allowed, not that it ran. If the receipt cannot be written the call is blocked; the approval is then spent and the
 call is asked again (the same if the hook is killed between the two). One exception to "once", which is the gate's rule (B0G #1 a):
 for a read-only call whose only stop-list capability is `credentials` and whose inputs are all bound by content hash, the approval
-is used again while the bytes are identical, and the hook allows each repeat and writes a new receipt.
+is used again while the bytes are identical, and the hook allows each repeat and writes a new receipt. This includes two hook
+processes started at the same moment: after the one answer both exit 0.
 
 ## D11. Hooks take turns
 Each hook holds an exclusive `flock` on the evidence directory around the gate call and the receipt. Without it a second identical

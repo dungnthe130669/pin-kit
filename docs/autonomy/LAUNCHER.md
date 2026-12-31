@@ -47,7 +47,9 @@ So the launcher accepts it (tested with the fake client). That does not change t
    `--safe-mode` sets) is set in its own environment; `CLAUDE_CODE_PLUGIN_DIRS` is set; the workdir holds (by real path)
    the CLI executable, the Python interpreter, the kit installation, the hook program, an absolute path among the hook's
    arguments (except the workdir itself right after `--workdir`), the launcher's settings directory, or a `--plugin-dir`; a relative hook argument names an existing path
-   relative to the workdir; the CLI's config directory (`CLAUDE_CONFIG_DIR`, else `HOME`) lies inside the workdir or is
+   relative to the workdir (both checks also apply to what follows the first `=` of a hook argument that starts with `-`, so
+   `--config=WORKDIR/x` is refused like `--config WORKDIR/x`; the `--workdir` exception is the separate-argument form only);
+   the CLI's config directory (`CLAUDE_CONFIG_DIR`, else `HOME`) lies inside the workdir or is
    not set; a `--model` or `--tools` value is empty, starts with `-` or holds a space or comma (the CLI reports these as
    usage errors, exit 2); a managed settings file under `/etc/claude-code/`
    (`managed-settings.json`, `managed-settings.d/*.json`, `managed-mcp.json`) cannot be listed, read or parsed, or
@@ -171,9 +173,10 @@ version in a reviewed change. There is deliberately no flag to accept an unprobe
   "Reviewed" is the operator's claim; the launcher only checks that the directory is outside the workdir.
 - The check is one point in time. A plugin written during the run (a mod hot-reloads its module, ANTHROPIC-FIRST.md mods
   row) is covered only by the gate's `harness_extensions` registry, and only for the names it lists.
-- Paths hidden inside a hook argument are not detected: an attached option value (`--config=/abs/workdir/x`, `-c/abs/x`) or
-  `sh -c` text that names an absolute workdir path is passed as is. A relative one now resolves against `/`, not the
-  workdir. Only whole arguments are checked: absolute ones by real path, relative ones against the workdir.
+- Paths hidden inside a hook argument are not detected: a value attached without `=` (`-c/abs/x`), after `=` in an argument
+  that does not start with `-` (`config=/abs/workdir/x`), or `sh -c` text that names an absolute workdir path is passed as is.
+  A relative one now resolves against `/`, not the workdir. What is checked: whole arguments, and the value after the first
+  `=` of an argument that starts with `-`; absolute ones by real path, relative ones against the workdir.
 - PATH filtering covers lookups through `PATH` only. A hook or tool that runs a program by absolute workdir path, or a
   `#!` line naming one, is not caught.
 - The hook's error text, including the wrapper's command line with absolute paths, is shown to the model in the tool result.

@@ -387,10 +387,12 @@ def launch(prompt, workdir, model, hook_argv, tools=("Read",), plugin_dirs=(), m
         for before, a in zip(hook, hook[1:]):
             if before == "--workdir" and os.path.isabs(a) and _real(a) == wd:
                 continue                                    # names the workdir itself (the gate hook's option); nothing is run from it
-            if os.path.isabs(a):
-                named.append(("a hook argument", a))
-            elif os.path.lexists(os.path.join(wd, a)):
-                raise Refusal("program_in_workdir", "a relative hook argument names a path in the workdir (the hook runs with cwd /)")
+            attached = a.partition("=")[2] if a.startswith("-") else ""           # --config=PATH: the value is a path too
+            for v in (a, attached) if attached else (a,):
+                if os.path.isabs(v):
+                    named.append(("a hook argument", v))
+                elif os.path.lexists(os.path.join(wd, v)):
+                    raise Refusal("program_in_workdir", "a relative hook argument names a path in the workdir (the hook runs with cwd /)")
         check_not_in_workdir(wd, named)
         check_managed_files(managed_dir, wd)
         flag = hook_settings(python, wrapper, hook, hook_timeout)

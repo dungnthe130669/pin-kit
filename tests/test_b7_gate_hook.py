@@ -9,7 +9,7 @@ sys.path.insert(0, KIT)
 sys.path.insert(0, os.path.join(KIT, "tests"))
 import _deploy  # noqa: E402,F401
 from test_b0b_review import Box, REG  # noqa: E402
-from core import autonomy_gate as gate, autonomy_roles as ar, hook_contract  # noqa: E402
+from core import autonomy_gate as gate, autonomy_roles as ar, evidence_store, hook_contract  # noqa: E402
 from adapters import claude_code_gate_hook as hook, claude_code_launch as L  # noqa: E402
 
 ENTRY = os.path.join(KIT, "adapters", "claude_code_gate_hook.py")
@@ -88,6 +88,15 @@ class Base(unittest.TestCase):
         gate.answer(GOAL, qid, verdict, log_dir=self.log, anchor=self.box.anchor, evidence=self.box.store,
                     agent=self.box.ctx()["agent"], now=T)
 
+    def both_at_once(self, ev, st):
+        """Two hook processes started together on the same event -> their sorted exit codes."""
+        path = self.file("event.json", ev.decode())
+        with open(path, "rb") as a, open(path, "rb") as b:
+            procs = [subprocess.Popen(self.command(self.argv(st)), stdin=f, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      cwd="/", env={"PATH": os.environ.get("PATH", "")}) for f in (a, b)]
+            done = [(p.communicate(timeout=60), p.returncode) for p in procs]
+        return sorted(code for _, code in done)
+
     def records(self):
         with open(os.path.join(self.log, GOAL + ".jsonl"), "rb") as f:
             return f.read()
@@ -137,11 +146,13 @@ class AllowAndPark(Base):
     def test_approval_is_not_consumed_twice_by_concurrent_hooks(self):
         ev = self.event("Write", {"file_path": os.path.join(self.wd, "policy", "rules.json"), "content": "{}\n"})
         self.answer(qid_of(self.blocked(self.run_hook(ev, WRITER))))
-        with open(self.file("event.json", ev.decode()), "rb") as a, open(os.path.join(self.root, "event.json"), "rb") as b:
-            procs = [subprocess.Popen(self.command(self.argv(WRITER)), stdin=f, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                      cwd="/", env={"PATH": os.environ.get("PATH", "")}) for f in (a, b)]
-            done = [(p.communicate(timeout=60), p.returncode) for p in procs]
-        self.assertEqual(sorted(code for _, code in done), [0, 2], done)
+        self.assertEqual(self.both_at_once(ev, WRITER), [0, 2])
+
+    def test_approved_credential_read_admits_two_hooks_at_once(self):
+        ev = self.event("Read", {"file_path": self.box.put(".env", "PASSWORD=synthetic-only\n")})
+        st = step("read-env", "researcher", ["read_workdir", "credentials"])
+        self.answer(qid_of(self.blocked(self.run_hook(ev, st), "blocked park")))
+        self.assertEqual(self.both_at_once(ev, st), [0, 0])
 
     def test_unrecorded_receipt_blocks(self):
         ev = self.event("Write", {"file_path": os.path.join(self.wd, "policy", "rules.json"), "content": "{}\n"})
@@ -234,6 +245,16 @@ class FailClosed(Base):
             with self.subTest(data=data[:40]):  # trunc-ok: subtest label
                 self.assertEqual(hook.run(self.argv(), data), (2, "kit-gate-hook: blocked refused bad_input"))
 
+    def test_constants_that_are_not_json(self):
+        good = self.event()
+        for constant in (b"NaN", b"Infinity", b"-Infinity"):
+            for data in (good[:-1] + b', "unused": ' + constant + b"}",
+                         good.replace(b'"tool_input": {', b'"tool_input": {"x": [{"y": ' + constant + b"}], "),
+                         good[:-1] + b', "unused": ' + constant + b', "unused": 1}'):
+                with self.subTest(constant=constant, data=data[-60:]):  # trunc-ok: subtest label
+                    self.assertEqual(hook.run(self.argv(), data), (2, "kit-gate-hook: blocked refused bad_input"))
+        self.assertEqual(hook.run(self.argv(), self.event(unused="NaN -Infinity")), (0, ""), "the words in a string are JSON")
+
     def test_real_entry_file_blocks_bad_input(self):
         self.blocked(self.run_hook(b"{", entry=ENTRY), "bad_input")
 
@@ -265,6 +286,33 @@ class FailClosed(Base):
         for ev in (os.path.join(self.root, "absent"), self.note):
             with self.subTest(ev=ev):
                 self.blocked(self.run_hook(evidence=ev))
+
+    def damage_an_uncited_blob(self):
+        """Put a document no record cites into the store and overwrite its blob -> (path, original bytes)."""
+        item = self.box.store.put(evidence_store.capture_file(self.box.put("doc.md", "synthetic document\n"), "doc"))
+        blob = os.path.join(self.ev, "objects", item["content_sha256"])
+        with open(blob, "rb") as f:
+            original = f.read()
+        os.chmod(blob, 0o644)
+        with open(blob, "wb") as f:
+            f.write(b"overwritten\n")
+        self.assertTrue(self.box.store.verify(), "precondition: the store does not verify")
+        return blob, original
+
+    def test_damaged_evidence_store_blocks_an_allowed_call(self):
+        self.damage_an_uncited_blob()
+        self.blocked(self.run_hook(), "blocked refused store_unverified")
+
+    def test_damaged_evidence_store_consumes_no_approval(self):
+        ev = self.event("Write", {"file_path": os.path.join(self.wd, "policy", "rules.json"), "content": "{}\n"})
+        self.answer(qid_of(self.blocked(self.run_hook(ev, WRITER))))
+        blob, original = self.damage_an_uncited_blob()
+        before = self.records()
+        self.blocked(self.run_hook(ev, WRITER), "blocked refused store_unverified")
+        self.assertEqual(self.records(), before)
+        with open(blob, "wb") as f:
+            f.write(original)
+        self.assertEqual(self.run_hook(ev, WRITER), (0, ""))
 
     def test_operator_paths_inside_the_workdir(self):
         os.symlink(self.wd, os.path.join(self.root, "link"))

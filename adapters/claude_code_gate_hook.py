@@ -80,8 +80,14 @@ def read_step(path):
     return step
 
 
+def not_json(constant):
+    raise Refused("bad_input")
+
+
 def read_event(raw):
     ev, problem = hook_contract.parse_event_bytes(raw)
+    if not problem:     # Python reads NaN, Infinity and -Infinity; they are not JSON. Only this adapter refuses them.
+        json.loads(raw.decode("utf-8"), parse_constant=not_json)
     if (problem or not isinstance(ev, dict) or ev.get("hook_event_name") != "PreToolUse"
             or not isinstance(ev.get("tool_name"), str) or not ev["tool_name"]
             or not isinstance(ev.get("tool_input"), dict) or not isinstance(ev.get("cwd"), str)):
@@ -133,6 +139,10 @@ def check(argv, stdin_bytes):
     where = {"log_dir": log_dir, "anchor": anchor, "evidence": store}
     call = {"goal_id": goal_id, "tool": ev["tool_name"], "args": ev["tool_input"], "cwd": ev["cwd"]}
     with one_hook_at_a_time(opts["--evidence"]):
+        # The gate checks the items its records cite and who may write the store (`store_errors`); a damaged item that nothing
+        # cites is found only by this full check.
+        if store.verify():
+            raise Refused("store_unverified")
         decision, _, _ = autonomy_roles.gate_step(
             call, step, opts["--digest"], registry=autonomy_policy.load_registry(), state=gate.PERSISTED, ctx=ctx, **where)
         # A hook cannot narrow what the tool reads, so a partial allow is a block.

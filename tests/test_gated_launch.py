@@ -278,6 +278,24 @@ class RefusesProgramsInWorkdir(Base):
         h = script(os.path.join(self.wd, "hook.py"), "exit 2")
         self.assertRefused("program_in_workdir", hook_argv=["sh", h])
 
+    def test_attached_option_value_inside_the_workdir(self):
+        h = script(os.path.join(self.wd, "rules.json"), "{}")
+        ln = os.path.join(self.root, "rules-link")
+        os.symlink(h, ln)
+        for arg in ("--config=" + h, "-c=" + h, "--config=" + ln, "--config=" + self.wd, "--config=rules.json",
+                    "--workdir=" + self.wd, "--config=x=" + h):
+            with self.subTest(arg=arg):
+                if arg == "--config=x=" + h:        # the value is what follows the FIRST '=': here a relative name that is absent
+                    self.assertEqual(self.run_launch(hook_argv=[self.hook, arg])[0], 0)
+                else:
+                    self.assertRefused("program_in_workdir", hook_argv=[self.hook, arg])
+
+    def test_attached_option_value_outside_the_workdir_starts(self):
+        for arg in ("--config=" + self.hook, "--config=absent.json", "--config=", "name=" + self.wd):
+            with self.subTest(arg=arg):
+                rc, out, err = self.run_launch(hook_argv=[self.hook, arg])
+                self.assertEqual((rc, err), (0, ""))
+
     def test_hook_symlink_into_the_workdir(self):
         h = script(os.path.join(self.wd, "real.sh"), "exit 2")
         ln = os.path.join(self.root, "link.sh")
