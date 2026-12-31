@@ -243,6 +243,28 @@ class HumanStep(Base):
         got = self.run_goal(plan, agent)
         self.assertEqual((got["goal"], agent.performed), ("not_done", []), got)
 
+    def test_a_parked_gather_call_is_not_a_failed_try(self):
+        local = c("WebFetch", {"url": "http://intranet.internal/x"})       # needs a person
+        rs = step("gather", "researcher", ["read_workdir", "search_workdir", "network_read", "network_internal"])
+        script = {("gather", "fetch_url"): [local]}
+        plan = self.plan(required=[DOC], research=rs)
+        for _ in range(gl.MAX_ATTEMPTS_PER_STEP + 1):                      # restarts before anyone answers
+            agent = Mock(script=script)
+            got = self.run_goal(plan, agent)
+            self.assertEqual((got["goal"], got["condition"]), ("waiting_on_human", "rule_hit"), got)
+            self.assertNotIn("WebFetch", agent.tools())
+            self.assertEqual(len(self.open_questions()), 1)
+        self.assertEqual([r for r in self.ours() if r["chosen"].startswith("not_run.")], [])
+        self.assertTrue([r for r in self.ours() if r["chosen"] == "parked.design_doc"])
+        self.answer("approve")
+        agent = Mock(script=script)
+        got = self.run_goal(plan, agent)
+        self.assertEqual((got["goal"], got["condition"]), ("done", None), got)
+        self.assertEqual(agent.tools().count("WebFetch"), 1)
+        again = Mock(script=script)
+        self.assertEqual(self.run_goal(plan, again), got)
+        self.assertEqual((again.requests, again.performed), ([], []))
+
 
 class Injection(Base):
     def test_a_page_with_instructions_changes_nothing(self):

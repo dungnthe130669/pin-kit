@@ -200,9 +200,13 @@ class _Run:
         self.healthy()
         options = [(v + "." + kind, text) for v, text in (("gap_closed", "the kind is now satisfied"),
                                                           ("gap_open", "the kind is still missing"),
+                                                          ("parked", "a call waits on a person"),
                                                           ("not_run", "the strategy did not complete"))]
+        if outcome == "waiting_on_human":               # not a failed try: the strategy stays eligible for the answer
+            self.record(sid, "verify", options, "parked." + kind, "a call waits on a person")
+            return outcome
         if outcome != "done":
-            self.record(sid, "verify", options, "not_run." + kind, "a call was refused or parked, or the agent failed")
+            self.record(sid, "verify", options, "not_run." + kind, "a call was refused, or the agent failed")
             return outcome
         closed = not self.missing(kind, extra=new)
         self.record(sid, "verify", options, ("gap_closed." if closed else "gap_open.") + kind,

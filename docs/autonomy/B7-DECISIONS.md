@@ -26,7 +26,9 @@ does not resolve is refused by the log append. Parking and answering are the gat
 ## D4. Research
 Per missing kind, in a fixed order: `search_workdir` (Read, Grep, Glob), then `fetch_url` (WebFetch); the gap is checked after
 each. Exhaustion is `autonomy_codes.research_exhausted` over the attempts in the log and `store.kind_of`; a strategy that was
-refused, parked or faulted did not run and does not count. The question text is `escalation_question` in the record's `reason`
+refused, parked or faulted did not run and does not count toward exhaustion. A refusal or a fault is a failed try
+(`not_run.<kind>`); a park is not (`parked.<kind>`): the strategy is proposed again in each later run, so an approved call is
+performed by a run after the answer, however many runs came before it. The question text is `escalation_question` in the record's `reason`
 (it is longer than an option summary may be).
 
 ## D5. Gate and capture
