@@ -156,7 +156,7 @@ class StepGrants(Base):
         bad = [self.step("verifier", ["write_workdir"]), w(["network_post"]), w(["no_capability"]), w(["not_a_cap"]),
                w(["read_workdir", "read_workdir"]), w([1]), dict(w(), grant="read_workdir"), dict(w(), role_id="admin"),
                dict(w(), role_id=["writer"]), w(role_digest="0" * 64), no_digest, w(grants=["write_workdir"]), w(step_id="s1\n"),
-               w(step_id=""), w(budget={"max_turns": 0}), w(budget={"max_turns": 201}), w(budget={"max_turns": True}),
+               w(step_id=""), w(step_id="S1"), w(budget={"max_turns": 0}), w(budget={"max_turns": 201}), w(budget={"max_turns": True}),
                w(budget={"max_turns": "5"}), w(budget={"max_turns": 5, "x": 1}),
                w(slots={"inputs_required": [GOAL_IN, {"kind": "plan_step", "optional": False},
                                             {"kind": "real_user_data", "optional": True}]}), None, []]

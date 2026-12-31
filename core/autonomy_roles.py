@@ -19,7 +19,7 @@ ORCHESTRATOR_TOOLS = ("read", "dispatch")
 MAX_TURNS = 200
 SLOTS = frozenset({"purpose", "inputs_required"})
 STEP_KEYS = frozenset({"step_id", "role_id", "role_digest", "grant", "slots", "budget"})
-STEP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+STEP_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")                     # what the decision log accepts
 
 
 def _unique_keys(pairs):
