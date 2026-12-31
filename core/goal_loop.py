@@ -4,11 +4,12 @@ Every choice here is made by code and written to the goal's decision log; the ag
 gate allows. There is no state of its own: a restart is a new `run_goal` over the same log and store. docs/autonomy/B7-DECISIONS.md
 says what this does and does not enforce."""
 import datetime as dt
+import hashlib
 import json
 import os
 import re
 
-from core import autonomy_codes as codes, autonomy_gate, autonomy_roles, decision_log, evidence_store as es
+from core import autonomy_codes as codes, autonomy_gate, autonomy_policy, autonomy_roles, decision_log, evidence_store as es
 
 MAX_STEPS = 16                  # plan steps per goal
 MAX_KINDS = 8                   # required evidence kinds per goal
@@ -31,6 +32,7 @@ def run_goal(plan, approved, agent, *, registry, store, log_dir, anchor, ctx, no
     `plan` = {goal_id, goal_text, manifest: {required: [{kind, satisfied_by?, max_age_days?}]}, research: step record|None,
     steps: [step record]}; `approved` = {step_id: step_digest taken from the APPROVED plan}. `agent.propose(request)` returns calls
     {goal_id, tool, args}; `agent.perform(call)` returns None, {kind} for a Read, or {kind, status, headers, body} for a WebFetch.
+    A search goes to `agent.search(call, files, partial)` instead: search these files only; `partial` = some were withheld.
     Any error ends as not_done."""
     result = {"goal": "not_done", "steps": {}, "condition": None}
     try:
@@ -38,6 +40,25 @@ def run_goal(plan, approved, agent, *, registry, store, log_dir, anchor, ctx, no
     except Exception:                                   # fail closed; BaseException (an interrupt) is not swallowed
         result["goal"] = "not_done"
     return result
+
+
+def _tag(kind):
+    """`kind` as the suffix of an option id. An id holds 64 characters and the longest prefix is "continue_without.", so a long
+    kind is hashed. A kind has no "-", so a hashed tag never equals a kind."""
+    if len("continue_without." + kind) <= 64:
+        return kind
+    return "h-" + hashlib.sha256(kind.encode()).hexdigest()[:32]
+
+
+def _typed(got):
+    """True iff every field the agent returned for a call has the type capture expects."""
+    if not isinstance(got["kind"], str):
+        return False
+    if set(got) != _HTTP_KEYS:
+        return True
+    headers = got["headers"]
+    return (type(got["status"]) is int and isinstance(got["body"], (bytes, bytearray)) and isinstance(headers, dict)
+            and all(isinstance(k, str) and isinstance(v, str) for k, v in headers.items()))
 
 
 def _append(log_dir, goal_id, anchor, store, now, step_id, kind, options, chosen, reason, evidence_ids):
@@ -115,20 +136,26 @@ class _Run:
                 raise _Fault()
         return calls
 
-    def perform(self, one):
+    def perform(self, one, decision):
         """Run one allowed call. -> evidence id or None. What is captured comes from the GATED call (its file or URL), never from
         a path or URL the agent's result names."""
         try:
-            got = self.agent.perform(json.loads(json.dumps(one)))
+            call = json.loads(json.dumps(one))
+            tool = self.registry["aliases"].get(one["tool"], one["tool"])
+            if self.registry["tools"][tool].get("confine", {}).get("op") == "search":
+                files = autonomy_policy.search_file_list(decision, self.registry, self.ctx)
+                got = self.agent.search(call, files, bool(decision["partial"])) if files else None
+            else:
+                got = self.agent.perform(call)
             if got is None:
                 return None
-            if one["tool"] == "Read" and set(got) == {"kind"}:
+            if one["tool"] == "Read" and set(got) == {"kind"} and _typed(got):
                 root = os.path.realpath(self.ctx["workdir"])
                 path = os.path.realpath(os.path.join(root, one["args"]["file_path"]))
                 if os.path.commonpath([root, path]) != root:
                     raise _Fault()
                 captured = es.capture_file(path, got["kind"], clock=self.clock)
-            elif one["tool"] == "WebFetch" and set(got) == _HTTP_KEYS:
+            elif one["tool"] == "WebFetch" and set(got) == _HTTP_KEYS and _typed(got):
                 captured = es.capture_http(one["args"]["url"], got["status"], got["headers"], got["body"], got["kind"],
                                            clock=self.clock)
             else:
@@ -137,23 +164,34 @@ class _Run:
         except Exception:
             raise _Fault()
 
-    def act(self, record, calls):
-        """Gate, then perform, each call in order. -> (done|waiting_on_human|not_done, new evidence ids)."""
+    def act(self, record, calls, performed=None):
+        """Gate, then perform, each call in order. -> (done|waiting_on_human|not_done, new evidence ids). `performed` (plan steps
+        only) = {progress key: evidence ids} from the log: a call logged at this position is skipped, and each one run is logged."""
         new = []
-        digest = self.approved[record["step_id"]]
-        for one in calls:
+        sid = record["step_id"]
+        digest = self.approved[sid]
+        for at, one in enumerate(calls):
+            if performed is not None:
+                key = "call %d performed, step %s, call %s" % (at, digest, hashlib.sha256(
+                    autonomy_policy.canonical(one).encode()).hexdigest())
+                if key in performed:
+                    new += performed[key]
+                    continue
             decision = autonomy_roles.gate_step(one, record, digest, registry=self.registry, state=autonomy_gate.PERSISTED,
                                                 log_dir=self.log_dir, anchor=self.anchor, ctx=self.ctx, now=self.now,
                                                 evidence=self.store)[0]
             if decision["outcome"] != "allow":
                 return ("waiting_on_human" if decision.get("wait_kind") == "human_gate" else "not_done"), new
-            got = self.perform(one)
-            if got is not None:
-                new.append(got)
+            got = self.perform(one, decision)
+            ids = [] if got is None else [got]
+            new += ids
             if decision["reason_code"] == "human_approved":
                 autonomy_gate.record_receipt_persisted(
                     self.goal_id, decision["execution_id"], "performed", log_dir=self.log_dir, anchor=self.anchor,
                     evidence=self.store, agent=self.ctx["agent"], now=self.now)
+            if performed is not None:
+                self.record(sid, "verify", [("performed", "the call ran and its result was accepted"),
+                                            ("not_performed", "the call did not run")], "performed", key, ids)
         return "done", new
 
     # ---- evidence ----
@@ -169,16 +207,17 @@ class _Run:
         """What the log says about research for `kind`: (attempts that ran, faults per strategy, ids cited before it started,
         whether the question was already recorded)."""
         attempts, faults, known, strategy, started, asked = [], {}, set(), None, False, False
+        tag = _tag(kind)
         for r in self.records():
             what, _, suffix = r["chosen"].partition(".")
-            if r["kind"] == "plan" and suffix == kind and what in dict(GATHER_STRATEGIES):
+            if r["kind"] == "plan" and suffix == tag and what in dict(GATHER_STRATEGIES):
                 strategy, started = what, True
-            elif r["kind"] == "plan" and r["chosen"] == "escalate." + kind:
+            elif r["kind"] == "plan" and r["chosen"] == "escalate." + tag:
                 asked = True
-            elif r["kind"] == "verify" and suffix == kind and what in ("gap_open", "gap_closed"):
+            elif r["kind"] == "verify" and suffix == tag and what in ("gap_open", "gap_closed"):
                 attempts.append({"strategy": strategy, "for_kind": kind,
                                  "new_evidence_ids": [i for i in r["evidence_ids"] if i != self.goal_ev]})
-            elif r["kind"] == "verify" and r["chosen"] == "not_run." + kind:
+            elif r["kind"] == "verify" and r["chosen"] == "not_run." + tag:
                 faults[strategy] = faults.get(strategy, 0) + 1
             if not started:
                 known.update(r["evidence_ids"])
@@ -187,8 +226,8 @@ class _Run:
     def gather(self, kind, strategy, tools, untried):
         """One strategy for one missing kind, then the gap is checked again. -> done|waiting_on_human|not_done."""
         record = self.plan["research"]
-        sid = record["step_id"]
-        self.record(sid, "plan", [(s + "." + kind, "gather with " + s) for s in untried], strategy + "." + kind,
+        sid, tag = record["step_id"], _tag(kind)
+        self.record(sid, "plan", [(s + "." + tag, "gather with " + s) for s in untried], strategy + "." + tag,
                     "gap %s: first untried gather strategy in the fixed order" % kind)
         outcome, new = "not_done", []
         if sid in self.approved:
@@ -198,18 +237,18 @@ class _Run:
             except _Fault:
                 pass
         self.healthy()
-        options = [(v + "." + kind, text) for v, text in (("gap_closed", "the kind is now satisfied"),
+        options = [(v + "." + tag, text) for v, text in (("gap_closed", "the kind is now satisfied"),
                                                           ("gap_open", "the kind is still missing"),
                                                           ("parked", "a call waits on a person"),
                                                           ("not_run", "the strategy did not complete"))]
         if outcome == "waiting_on_human":               # not a failed try: the strategy stays eligible for the answer
-            self.record(sid, "verify", options, "parked." + kind, "a call waits on a person")
+            self.record(sid, "verify", options, "parked." + tag, "a call waits on a person")
             return outcome
         if outcome != "done":
-            self.record(sid, "verify", options, "not_run." + kind, "a call was refused, or the agent failed")
+            self.record(sid, "verify", options, "not_run." + tag, "a call was refused, or the agent failed")
             return outcome
         closed = not self.missing(kind, extra=new)
-        self.record(sid, "verify", options, ("gap_closed." if closed else "gap_open.") + kind,
+        self.record(sid, "verify", options, ("gap_closed." if closed else "gap_open.") + tag,
                     "checked the store for the kind after the strategy ran", new)
         return outcome
 
@@ -235,9 +274,9 @@ class _Run:
             if not asked:
                 question = es.escalation_question("evidence_gap", [self.goal_ev], kind)
                 self.record(self.plan["research"]["step_id"], "plan",
-                            [("escalate." + kind, "ask a person for a source"),
-                             ("continue_without." + kind, "proceed without the required kind")],
-                            "escalate." + kind, "research_exhausted: " + question)
+                            [("escalate." + _tag(kind), "ask a person for a source"),
+                             ("continue_without." + _tag(kind), "proceed without the required kind")],
+                            "escalate." + _tag(kind), "research_exhausted: " + question)
             return fired | {"exhausted"}
         if any(n >= MAX_ATTEMPTS_PER_STEP for n in faults.values()):
             fired.add("spent")
@@ -247,25 +286,29 @@ class _Run:
     def run_step(self, record):
         """-> (done|waiting_on_human|not_done, failed too often)."""
         sid = record["step_id"]
-        mine = [r["chosen"] for r in self.records() if r["kind"] == "verify" and r["step_id"] == sid]
+        options = [("done", "every call was allowed and performed"), ("not_done", "a call was refused or the agent failed"),
+                   ("refused", "the approved plan holds no digest matching this step")]
+        digest = self.approved.get(sid)
+        if digest is None or digest != autonomy_roles.step_digest(record):
+            self.record(sid, "verify", options, "refused", dict(options)["refused"])
+            return "not_done", False
+        bound = "; approved step " + digest             # ends the reason of this step's done and not_done records
+        logged = [r for r in self.records() if r["kind"] == "verify" and r["step_id"] == sid]
+        mine = [r["chosen"] for r in logged if r["reason"].endswith(bound)]
         if "done" in mine:
             return "done", False
         if mine.count("not_done") >= MAX_ATTEMPTS_PER_STEP:
             return "not_done", True
-        options = [("done", "every call was allowed and performed"), ("not_done", "a call was refused or the agent failed"),
-                   ("refused", "no approved digest for the step")]
-        if sid not in self.approved:
-            self.record(sid, "verify", options, "refused", "the approved plan holds no digest for this step")
-            return "not_done", False
+        performed = {r["reason"]: r["evidence_ids"][1:] for r in logged if r["chosen"] == "performed"}
         try:
             purpose = es.role_purpose("implement_step", self.plan["goal_text"])
-            outcome, new = self.act(record, self.propose(record, purpose, None))
+            outcome, new = self.act(record, self.propose(record, purpose, None), performed)
         except _Fault:
             outcome, new = "not_done", []
         self.healthy()
         if outcome == "waiting_on_human":
             return outcome, False                       # the gate's own record holds the question
-        self.record(sid, "verify", options, outcome, dict(options)[outcome], new)
+        self.record(sid, "verify", options, outcome, dict(options)[outcome] + bound, new)
         return outcome, outcome == "not_done" and mine.count("not_done") + 1 >= MAX_ATTEMPTS_PER_STEP
 
     def drive(self, result):
@@ -299,6 +342,8 @@ class _Run:
             goal = "waiting_on_human"
         else:
             goal = "done"
+        if goal == "waiting_on_human":                  # also a question no step or strategy of this run parked on
+            fired |= {q["condition"] for q in self.open_questions()}
         last = [r["chosen"] for r in self.records() if r["step_id"] == _GOAL_STEP]
         if last[-1:] != ["goal_" + goal]:
             self.record(_GOAL_STEP, "verify",

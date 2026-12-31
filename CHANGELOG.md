@@ -5,8 +5,9 @@
 ## 0.25.36
 Autonomy layer: the goal loop, run end to end on a scripted mock agent (first part of plan step B7). **New module; no gate change; no registry change (`policy_revision` unchanged).**
 - **`goal_loop.run_goal`** (`core/goal_loop.py`) drives an approved plan: it finds missing evidence kinds, tries up to two gather strategies (`search_workdir`, then `fetch_url`), checks the gap after each, and declares the research exhausted only from what the decision log and evidence store show. Its decisions are decision log records with options, the chosen one, a reason and evidence ids; an id that does not resolve in the goal's store is refused.
-- **Every tool call of the agent** goes through `autonomy_roles.gate_step` with the step digest taken from the approved plan.
-- **A step that needs a human is parked**, independent steps still run, and the goal ends `waiting_on_human`, not done. After the exact answer the parked step resumes in a later run.
+- **Every tool call the loop is given** goes through `autonomy_roles.gate_step` with the step digest taken from the approved plan. A step counts as done only for that digest.
+- **A search** is handed to `agent.search` with the admitted file list and the partial flag; an agent without it does not get the search. In-process code cannot be forced to read only those files.
+- **A step that needs a human is parked**, independent steps still run, and the goal ends `waiting_on_human`, not done. After the exact answer the parked step resumes in a later run and skips the calls already logged as performed, if proposed again at the same position. A crash between performing and logging a call may repeat it.
 - **Fail closed and bounded:** an unreadable or detectably tampered log or store, an agent reply of the wrong shape or an exception in the agent leaves the step not done. At most 16 steps, 8 evidence kinds and 2 counted attempts per step.
 - **Not enforced:** nothing runs the gate as a hook, the agent is trusted in-process code, the loop is not wired into `kit-run` and has no command, and no hook adapter exists (docs/autonomy/B7-DECISIONS.md D7).
 - **Tests:** `tests/test_b7_goal_loop.py`, written first; before the change the module failed to import, so none of its tests could run.

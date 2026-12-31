@@ -43,7 +43,7 @@ class Mock:
         self.script.update(script or {})
         self.artifacts = {"Read": {"kind": "source_code"}, "WebFetch": page(HARMLESS)}
         self.artifacts.update(artifacts or {})
-        self.requests, self.performed = [], []
+        self.requests, self.performed, self.searched = [], [], []
 
     def propose(self, request):
         self.requests.append(request)
@@ -58,6 +58,10 @@ class Mock:
         if isinstance(got, BaseException):
             raise got
         return copy.deepcopy(got)
+
+    def search(self, one, files, partial):
+        self.searched.append((files, partial))
+        return self.perform(one)
 
     def tools(self):
         return [p["tool"] for p in self.performed]
@@ -285,6 +289,109 @@ class Injection(Base):
             self.assertFalse(any(es.copies_evidence(r["purpose"], box.store, fetched) for r in agent.requests))
             return result, log, agent.requests, agent.performed, len(self.open_questions(box))
         self.assertEqual(run(HARMLESS), run(INJECT))
+
+
+class Resume(Base):
+    def test_completion_is_bound_to_the_approved_digest(self):
+        first = self.run_goal(self.plan([VS]), Mock())
+        self.assertEqual(first["goal"], "done", first)
+        changed = self.plan([step("read-notes", "writer", ["write_workdir"])])
+        script = {("read-notes", None): [c("Write", {"file_path": "output.txt", "content": "new"})]}
+        for approved in ({}, self.approved(self.plan([VS]))):
+            agent = Mock(script=script)
+            got = self.run_goal(changed, agent, approved=approved)
+            self.assertEqual((got["goal"], agent.requests, agent.performed), ("not_done", [], []), got)
+        agent = Mock(script=script)
+        got = self.run_goal(changed, agent)
+        self.assertEqual((got["goal"], agent.tools()), ("done", ["Write"]), got)
+        again = Mock(script=script)
+        self.assertEqual(self.run_goal(changed, again), got)
+        self.assertEqual(again.requests, [])
+
+    def run_until_done(self, calls, plan):
+        performed = []
+        for _ in range(5):
+            agent = Mock(script={("edit-policy", None): calls})
+            got = self.run_goal(plan, agent)
+            performed += agent.performed
+            if got["goal"] == "done":
+                return performed
+            self.answer("approve")
+        self.fail(got)
+
+    def test_a_resumed_step_does_not_repeat_calls_already_performed(self):
+        early = c("Write", {"file_path": "output.txt", "content": "side effect"})
+        a = c("Write", {"file_path": "policy/a.json", "content": "a"})
+        b = c("Write", {"file_path": "policy/b.json", "content": "b"})
+        self.assertEqual(self.run_until_done([early, a, b], self.plan([WS])), [early, a, b])
+        self.assertEqual(len([r for r in self.records() if r["kind"] == "receipt"]), 2)
+
+    def test_progress_is_for_one_position_and_one_approved_step(self):
+        early = c("Write", {"file_path": "output.txt", "content": "side effect"})
+        human = c("Write", {"file_path": "policy/rules.json", "content": "x"})
+        self.run_goal(self.plan([WS]), Mock(script={("edit-policy", None): [early, human]}))
+        edited = self.plan([step("edit-policy", "writer", WS["grant"], turns=9)])
+        agent = Mock(script={("edit-policy", None): [early, human]})
+        self.run_goal(edited, agent)
+        self.assertEqual(agent.performed, [early])
+
+
+class Contracts(Base):
+    def searching(self, agent):
+        self.box.put(".env", "PASSWORD=synthetic-only")
+        record = step("search", "researcher", ["read_workdir", "search_workdir"])
+        return self.run_goal(self.plan([record]), agent)
+
+    def test_a_partial_search_is_handed_the_admitted_files(self):
+        agent = Mock(script={("search", None): [c("Grep", {"pattern": "PASSWORD", "path": "."})]})
+        got = self.searching(agent)
+        self.assertEqual(got["goal"], "done", got)
+        (files, partial), = agent.searched
+        self.assertIs(partial, True)
+        self.assertIn(os.path.join(os.path.realpath(self.box.wd), "notes.md"), files)
+        self.assertEqual([f for f in files if f.endswith(".env")], [])
+
+    def test_a_search_without_a_way_to_hand_over_the_list_is_not_performed(self):
+        agent = Mock(script={("search", None): [c("Grep", {"pattern": "PASSWORD", "path": "."})]})
+        agent.search = None
+        got = self.searching(agent)
+        self.assertEqual((got["goal"], agent.performed), ("not_done", []), got)
+
+    def test_every_field_of_a_result_is_type_checked(self):
+        good = page(HARMLESS)
+        bad = [dict(good, headers=[]), dict(good, headers=None), dict(good, headers={"a": 1}), dict(good, headers={1: "a"}),
+               dict(good, status="200"), dict(good, status=True), dict(good, status=200.0), dict(good, body="text"),
+               dict(good, body=None), dict(good, kind=None)]
+        record = step("fetch", "researcher", ["network_read"])
+        for result in bad:
+            with self.subTest(result=result):
+                box = self.new_box()
+                agent = Mock(script={("fetch", None): [c("WebFetch", {"url": URL})]}, artifacts={"WebFetch": result})
+                got = self.run_goal(self.plan([record]), agent, box=box)
+                self.assertEqual(got["steps"], {"fetch": "not_done"}, got)
+
+    def test_the_longest_evidence_kind(self):
+        kind = "a" * 64
+        plan = self.plan([VS], [{"kind": kind}])
+        got = self.run_goal(plan, Mock())
+        self.assertEqual((got["goal"], got["condition"], got["steps"]),
+                         ("waiting_on_human", "evidence_gap_unresolvable", {"read-notes": "done"}), got)
+        again = Mock()
+        self.assertEqual(self.run_goal(plan, again), got)
+        self.assertEqual(again.requests, [])
+        box = self.new_box()
+        got = self.run_goal(plan, Mock(artifacts={"WebFetch": page(HARMLESS, kind)}), box=box)
+        self.assertEqual(got["goal"], "done", got)
+
+    def test_an_open_question_keeps_its_condition_when_the_gap_is_closed(self):
+        rs = step("gather", "researcher", ["read_workdir", "search_workdir", "network_read", "credentials"])
+        self.box.put(".env", "PASSWORD=synthetic-only")
+        script = {("gather", "search_workdir"): [c("Read", {"file_path": ".env"})]}
+        plan = self.plan(required=[DOC], research=rs)
+        for _ in range(2):
+            got = self.run_goal(plan, Mock(script=script))
+            self.assertEqual((got["goal"], got["condition"]), ("waiting_on_human", "rule_hit"), got)
+            self.assertEqual(len(self.open_questions()), 1)
 
 
 class FailClosed(Base):
