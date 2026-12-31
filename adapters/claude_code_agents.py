@@ -1,7 +1,7 @@
 """B6: a registered role -> a claude-code subagent definition (markdown with frontmatter).
 
 The file is a description for the provider, NOT a permission boundary: only the autonomy gate decides a call, and nothing runs it
-as a hook yet (docs/autonomy/B6-DECISIONS.md D8)."""
+as a hook yet (docs/autonomy/B6-DECISIONS.md D7)."""
 import json, os, re, unicodedata
 
 from core import autonomy_check as ac, autonomy_roles as ar
@@ -9,7 +9,6 @@ from core import autonomy_check as ac, autonomy_roles as ar
 ROLE_TIER_ALIASES = {"low": "haiku", "mid": "sonnet", "high": "opus"}
 TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 SPAWN_TOOLS = ("Agent", "Task")                                    # a subagent never gets to start subagents
-NOFOLLOW_DIR = os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_RDONLY)
 
 
 def _plain(text):
@@ -60,10 +59,10 @@ def _check_dir(out_dir, allow_config_dir, config_dirs):
 
 def _open_dir(path):
     """Open every component without following links, so a parent swapped after _check_dir cannot redirect the write."""
-    fd = os.open(os.sep, NOFOLLOW_DIR)
+    fd = os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     for part in filter(None, path.split(os.sep)):
         try:
-            child = os.open(part, NOFOLLOW_DIR, dir_fd=fd)
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
         finally:
             os.close(fd)
         fd = child

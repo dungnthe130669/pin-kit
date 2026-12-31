@@ -3,7 +3,8 @@
 
 Roles are data (core/data/roles.json). A plan step names one role, fills its two slots (purpose, inputs) and asks for a grant no
 wider than the role's tool classes. The grant is what the caller hands to the gate for that step; anything invalid, unknown or
-unreadable yields the empty grant. Nothing here runs a tool or calls the gate, and nothing here checks that a step was approved."""
+unreadable yields the empty grant. Nothing here runs a tool or calls the gate, and the step is bound to the digest the
+caller passes, and nothing here checks where that digest came from."""
 import copy, hashlib, json, os, re
 
 from core import autonomy_check as ac, autonomy_policy as pol
@@ -43,15 +44,20 @@ def load_roles(reg, path=ROLES_PATH):
             raise ValueError("roles: invalid, composed or repeated role record")
         allowed = READ_ONLY_CAPS if r["role_id"] in READ_ONLY_ROLES else ROLE_CAPS
         if not pol.caps_of_tools(r["tools_allowed"], reg) <= allowed:
-            raise ValueError("roles: %s reaches a capability its kind of role may not hold" % r["role_id"])
+            raise ValueError("roles: a role reaches a capability its kind of role may not hold")
         out[r["role_id"]] = r
     if set(out) != set(REQUIRED_ROLES):
-        raise ValueError("roles: the registered set must be exactly %s" % ", ".join(REQUIRED_ROLES))
+        raise ValueError("roles: the registered set must be exactly researcher, writer, verifier, planner")
     return out
 
 
 def role_digest(role):
     return hashlib.sha256(pol.canonical(role).encode()).hexdigest()
+
+
+def step_digest(step):
+    """Taken from the step record in the approved plan; issue_grant refuses a record that no longer matches it."""
+    return hashlib.sha256(pol.canonical(step).encode()).hexdigest()
 
 
 def fill(template, slots, reg):
@@ -103,10 +109,10 @@ def step_errors(step, reg, roles):
     return []
 
 
-def issue_grant(step, reg, roles_path=ROLES_PATH):
+def issue_grant(step, reg, approved_digest, roles_path=ROLES_PATH):
     """The capability set for ONE plan step, to pass as `grants` to the gate for that step only. Empty on any defect."""
     try:
-        if step_errors(step, reg, load_roles(reg, roles_path)):
+        if step_digest(step) != approved_digest or step_errors(step, reg, load_roles(reg, roles_path)):
             return frozenset()
         return frozenset(step["grant"])
     except Exception:          # fail closed: whatever cannot be checked is not granted

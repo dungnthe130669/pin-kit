@@ -29,6 +29,14 @@ class Base(unittest.TestCase):
         s.update(kw)
         return s
 
+    def issue(self, step, reg=REG, **kw):
+        """The record approved as it stands, so the checks behind the digest are what answers."""
+        try:
+            digest = ar.step_digest(step)
+        except Exception:
+            digest = None
+        return ar.issue_grant(step, reg, digest, **kw)
+
     def roles_file(self, mutate=None, text=None):
         if text is None:
             with open(ar.ROLES_PATH) as f:
@@ -133,12 +141,12 @@ class StepGrants(Base):
         box.put("a.txt", "hello\n")
         a = self.step("writer", ["read_workdir", "search_workdir"])
         b = self.step("writer", ["read_workdir", "write_workdir"], step_id="s2")
-        self.assertEqual(ar.issue_grant(a, REG), frozenset(a["grant"]))
+        self.assertEqual(self.issue(a), frozenset(a["grant"]))
         w = call("Write", {"file_path": os.path.join(box.wd, "b.txt"), "content": "x"})
-        self.assertEqual(box.decide(w, ar.issue_grant(a, REG))["reason_code"], "outside_grant")
-        self.assertEqual(box.decide(w, ar.issue_grant(b, REG))["reason_code"], "within_policy")
+        self.assertEqual(box.decide(w, self.issue(a))["reason_code"], "outside_grant")
+        self.assertEqual(box.decide(w, self.issue(b))["reason_code"], "within_policy")
         rd = call("Read", {"file_path": os.path.join(box.wd, "a.txt")})
-        self.assertEqual(box.decide(rd, ar.issue_grant(a, REG))["reason_code"], "within_policy")
+        self.assertEqual(box.decide(rd, self.issue(a))["reason_code"], "within_policy")
 
     def test_forged_step_gets_nothing(self):
         def w(grant=("read_workdir",), **kw):
@@ -154,10 +162,23 @@ class StepGrants(Base):
                                             {"kind": "real_user_data", "optional": True}]}), None, []]
         for s in bad:
             with self.subTest(step=s):
-                self.assertEqual(ar.issue_grant(s, REG), frozenset())
+                self.assertEqual(self.issue(s), frozenset())
         box = self.box()
         rd = call("Read", {"file_path": box.put("a.txt", "hello\n")})
-        self.assertEqual(box.decide(rd, ar.issue_grant(bad[0], REG))["reason_code"], "outside_grant")
+        self.assertEqual(box.decide(rd, self.issue(bad[0]))["reason_code"], "outside_grant")
+
+    def test_step_edited_within_the_role_gets_nothing(self):
+        s = self.step("writer", ["read_workdir"])
+        approved = ar.step_digest(s)
+        self.assertEqual(ar.issue_grant(s, REG, approved), {"read_workdir"})
+        wider = ["read_workdir", "write_workdir", "write_outside_workdir", "permission_edit"]
+        for edit in ({"grant": wider}, {"step_id": "s2"}, {"budget": {"max_turns": 200}}, {"slots": {"purpose": "Other work"}}):
+            with self.subTest(edit=edit):
+                self.assertEqual(ar.issue_grant(dict(s, **edit), REG, approved), frozenset())
+        for digest in (None, "", approved.upper(), ar.role_digest(self.roles()["writer"])):
+            with self.subTest(digest=digest):
+                self.assertEqual(ar.issue_grant(s, REG, digest), frozenset())
+        self.assertRaises(TypeError, ar.issue_grant, s, REG)          # no default: a caller cannot leave the binding out
 
     def test_changed_role_record_gets_nothing(self):
         def widen(d, r):
@@ -166,9 +187,9 @@ class StepGrants(Base):
         p = self.roles_file(widen)
         self.assertEqual(ac.role_errors(ar.load_roles(REG, p)["writer"], REG), [])
         s = self.step("writer", ["read_workdir"])
-        self.assertEqual(ar.issue_grant(s, REG), {"read_workdir"})
+        self.assertEqual(self.issue(s), {"read_workdir"})
         for path in (p, os.path.join(self.tmp, "none.json"), self.roles_file(text="not json")):
-            self.assertEqual(ar.issue_grant(s, REG, roles_path=path), frozenset())
+            self.assertEqual(self.issue(s, roles_path=path), frozenset())
 
     def test_new_capability_under_a_role_fails_closed(self):
         reg2 = copy.deepcopy(REG)
@@ -176,13 +197,13 @@ class StepGrants(Base):
                                      "deny_class": None})
         reg2["tools"]["read"]["capabilities"].append("edit_notes")
         self.assertEqual(pol.registry_errors(reg2), [])
-        self.assertEqual(ar.issue_grant(self.step("verifier", ["read_workdir"]), reg2), frozenset())
+        self.assertEqual(self.issue(self.step("verifier", ["read_workdir"]), reg2), frozenset())
         self.assertEqual(ar.orchestrator_grant(reg2), frozenset())
         reg3 = copy.deepcopy(reg2)                       # the same under the writer's own tool: it is not a read-only role
         reg3["tools"]["read"]["capabilities"].remove("edit_notes")
         reg3["tools"]["write"]["capabilities"].append("edit_notes")
         self.assertEqual(pol.registry_errors(reg3), [])
-        self.assertEqual(ar.issue_grant(self.step("writer", ["read_workdir"]), reg3), frozenset())
+        self.assertEqual(self.issue(self.step("writer", ["read_workdir"]), reg3), frozenset())
 
 
 class Orchestrator(Base):
