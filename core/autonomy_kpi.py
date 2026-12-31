@@ -266,7 +266,7 @@ def compute(log_dir, cp_dir):
         t["re_ask"] += rp["re_ask"] + len(keys) - len(set(keys))
         t["unlogged"] += rp["unlogged"] + bool(errs)
         t["gate_errors"] += sum(e.get("reason_code") == "gate_error" for e in
-                                ({_str(x, "escalation_id"): x for x in sidecar}.get(_str(r, "gate_decision_id")) or {} for r in gates))
+                                ({_str(x, "escalation_id"): x for x in sidecar if _str(x, "escalation_id")}.get(_str(r, "gate_decision_id")) or {} for r in gates))
         outcome = next((_str(r, "chosen") for r in reversed(records)
                         if _str(r, "kind") == "verify" and _str(r, "step_id") == "goal"), None)
         if outcome in ("goal_done", "goal_not_done"):
@@ -285,7 +285,8 @@ def compute(log_dir, cp_dir):
         "re_ask": _count(t["re_ask"]),
         "group_c_share": _ratio(t["conflicts"], t["escalations"], "escalations"),
         "unlogged": _count(t["unlogged"]),
-        "gate_errors": _ratio(t["gate_errors"], t["gated"], "gated items"),
+        "gate_errors": _ratio(t["gate_errors"], t["gated"], "gated items",
+                              reason="a gate_error park whose write failed has no record and is not counted"),
     }
     if not all(g["verified"] for g in per_goal.values()):     # every computed metric uses every goal
         for v in m.values():

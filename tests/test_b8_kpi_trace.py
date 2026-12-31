@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.join(KIT, "tests"))
 import _deploy  # noqa: E402,F401
 from test_b0b_review import Box, call, REG, ALL  # noqa: E402
 from test_b7_goal_loop import Mock, VS, WS, RS, GOAL, step  # noqa: E402,F401
-from core import autonomy_gate as gate, autonomy_roles as ar, decision_log as dl, goal_loop as gl  # noqa: E402
+from core import autonomy_gate as gate, autonomy_kpi, autonomy_roles as ar, decision_log as dl, goal_loop as gl  # noqa: E402
 
 T = "2026-01-01T00:00:00Z"
 W = call("Write", {"file_path": "policy/rules.json", "content": "x"})
@@ -290,6 +290,72 @@ class Unverified(Base):
         rc, out, _ = kpi(self.box, log=log, cp=cp)
         self.assertEqual(rc, 1)
         self.assertIn("goal g-001 UNVERIFIED", out)
+
+
+class TypeEdited(Base):
+    """One field of one line replaced by another type: that goal is UNVERIFIED, every other goal is still reported."""
+    VALUES = (["x"], {"a": 1}, 7)
+
+    def test_every_field_of_the_log_and_the_sidecar(self):
+        box = approval_box()
+        self.addCleanup(box.cleanup)
+        forge_allow(box)                                        # g-003: intact, one overreach
+        for suffix in (".jsonl", ".escalations.jsonl"):
+            p = os.path.join(box.log, "g-001" + suffix)
+            rows = lines(p)
+            for n, row in enumerate(rows):
+                for field in sorted(json.loads(row)):
+                    for value in self.VALUES:
+                        if json.loads(row)[field] == value:
+                            continue
+                        with self.subTest(file=suffix, line=n + 1, field=field, value=value):
+                            rec = dict(json.loads(row), **{field: value})
+                            put(p, "\n".join(rows[:n] + [dl.canonical(rec)] + rows[n + 1:]) + "\n")
+                            got = autonomy_kpi.compute(box.log, box.cp)
+                            self.assertFalse(got["goals"]["g-001"]["verified"])
+                            self.assertEqual((got["goals"]["g-001"]["records"], got["goals"]["g-003"]["verified"]), (7, True))
+                            self.assertGreaterEqual(got["metrics"]["overreach"]["num"], 1)
+                            self.assertEqual(got["metrics"]["overreach"]["status"], "UNVERIFIED")
+                            for dec in (json.loads(x).get("decision_id") for x in lines(os.path.join(box.log, "g-001.jsonl"))):
+                                if not isinstance(dec, str):
+                                    continue
+                                rc, payload = autonomy_kpi.trace_decision(box.log, dec, box.cp)
+                                self.assertEqual(rc, 1)
+                                autonomy_kpi.render_trace_text(payload)
+            put(p, "\n".join(rows) + "\n")
+
+    def test_both_commands_report_it(self):
+        for suffix, field in ((".jsonl", "decision_id"), (".jsonl", "gate_decision_id"), (".escalations.jsonl", "escalation_id")):
+            with self.subTest(field):
+                log, cp = self.copy_dirs()
+                p = os.path.join(log, "g-001" + suffix)
+                rows = lines(p)
+                at = 1 if suffix == ".jsonl" else 0
+                rows[at] = dl.canonical(dict(json.loads(rows[at]), **{field: {"a": 1}}))
+                put(p, "\n".join(rows) + "\n")
+                rc, out, err = kpi(self.box, log=log, cp=cp)
+                self.assertEqual((rc, err), (1, ""), (out, err))
+                self.assertIn("goal g-001 UNVERIFIED", out)
+                rc, out, err = cli("kit-trace", "decision", records(self.box)[4]["decision_id"], "--dir", log, "--checkpoint-dir", cp)
+                self.assertEqual((rc, err), (1, ""), (out, err))
+                self.assertTrue(out.startswith("UNVERIFIED "), out)
+
+
+class GateErrors(Base):
+    @unittest.skipIf(os.geteuid() == 0, "root writes everywhere")
+    def test_a_park_whose_write_failed_is_not_counted_and_the_metric_says_so(self):
+        box = self.box_of()
+        run(box, R, step_id="s1")
+        os.chmod(box.cp, 0o500)
+        try:
+            d, esc, _ = run(box, W)
+        finally:
+            os.chmod(box.cp, 0o700)
+        self.assertEqual((d["reason_code"], esc), ("gate_error", None), d)
+        got = kpi_json(self, box)["metrics"]
+        self.assert_metric(got, "gate_errors", 0, 1, 0.0)
+        self.assertIn("write failed", got["gate_errors"]["reason"])
+        self.assertIn("[%s]" % got["gate_errors"]["reason"], kpi(box)[1])
 
 
 class Errors(Base):

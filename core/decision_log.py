@@ -53,6 +53,12 @@ def _schema(name, bound):
     return s
 
 
+def _id(rec, key):
+    """A string id or None: an edited record may hold anything (a list cannot be looked up), and that is a chain error, not a crash."""
+    v = rec.get(key) if isinstance(rec, dict) else None
+    return v if isinstance(v, str) else None
+
+
 def _bound(r):
     return isinstance(r, dict) and "evidence_binding" in r
 
@@ -328,7 +334,7 @@ def verify(d, goal_id, anchor=None, resolver=None):
     recs, escs = [_loads(x) for x in lines], [_loads(x) for x in esc_lines]
     esc_of = {e.get("escalation_id"): e for e in escs if isinstance(e, dict) and isinstance(e.get("escalation_id"), str)}
     epoch = next((i for i, r in enumerate(recs) if isinstance(r, dict) and "evidence_binding" in r), None)
-    bound = [(i, cited_ids(r, esc_of.get(r.get("gate_decision_id")) if r.get("kind") == "gate" else None),
+    bound = [(i, cited_ids(r, esc_of.get(_id(r, "gate_decision_id")) if r.get("kind") == "gate" else None),
               r.get("evidence_binding") if epoch is not None and i >= epoch else evidence_store.PRE_EPOCH)
              for i, r in enumerate(recs) if isinstance(r, dict)]     # H1c C4: pre-epoch records resolve the ids the index holds
     bad = _bad_ids(resolver, bound)
@@ -350,18 +356,20 @@ def verify(d, goal_id, anchor=None, resolver=None):
         want = sha256(lines[i - 1]) if i else None
         if r.get("prev_sha256") != want:
             errs.append("line %d: prev_sha256 does not match line %d (chain broken)" % (i + 1, i))
-        if r.get("decision_id") in seen:
+        did = _id(r, "decision_id")
+        if did is not None and did in seen:
             errs.append("line %d: duplicate decision_id" % (i + 1))
-        seen.add(r.get("decision_id"))
+        seen.add(did)
         if epoch is not None and i > epoch and "evidence_binding" not in r:
             errs.append("line %d: no evidence binding after the epoch (line %d is bound)" % (i + 1, epoch + 1))
         if bad and i in bad:
             errs.append("line %d: %s" % (i + 1, bad[i]))
-        if r.get("kind") == "gate" and r.get("gate_decision_id"):
-            if r["gate_decision_id"] in gates:
+        gid = _id(r, "gate_decision_id")
+        if r.get("kind") == "gate" and gid:
+            if gid in gates:
                 errs.append("line %d: duplicate gate_decision_id" % (i + 1))
-            gates[r["gate_decision_id"]] = r
-            gate_line[r["gate_decision_id"]] = i
+            gates[gid] = r
+            gate_line[gid] = i
     esc_ids = set()
     for i, line in enumerate(esc_lines):
         try:
@@ -369,10 +377,10 @@ def verify(d, goal_id, anchor=None, resolver=None):
         except ValueError:
             errs.append("escalation line %d: not JSON" % (i + 1))
             continue
-        eid = e.get("escalation_id") if isinstance(e, dict) else None
+        eid = _id(e, "escalation_id")
         if bad and gate_line.get(eid, -1) in bad:
             errs.append("escalation line %d: %s" % (i + 1, bad[gate_line[eid]]))
-        if eid in esc_ids:
+        if eid is not None and eid in esc_ids:
             errs.append("escalation line %d: duplicate escalation_id" % (i + 1))
         esc_ids.add(eid)
         r = gates.get(eid)
@@ -421,8 +429,8 @@ def query(d, decision_id, anchor=None, resolver=None):
             continue
         # trunc-ok: records up to and including the hit, not a truncation
         trail = [r for r in rs[:hit + 1] if r.get("step_id") == rs[hit].get("step_id")]
-        links = {r["gate_decision_id"] for r in trail if r.get("gate_decision_id")}
-        escs = [e for e in read_escalations(d, goal) if e.get("escalation_id") in links]
+        links = {_id(r, "gate_decision_id") for r in trail} - {None, ""}
+        escs = [e for e in read_escalations(d, goal) if _id(e, "escalation_id") in links]
         out = {"goal_id": goal, "decision": rs[hit], "chain_errors": verify(d, goal, anchor=anchor, resolver=resolver), "step_trail": trail,
                "escalations": escs}
         if type(resolver) is evidence_store.Store:
