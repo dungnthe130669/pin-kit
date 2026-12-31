@@ -1,6 +1,6 @@
-# B7 decisions, part 1: the goal loop on a mock agent
+# B7 decisions: the goal loop (part 1) and the gate hook (part 2)
 
-Delivers the loop part of IMPLEMENTATION-PLAN.md row B7 (BACKLOG AUT-11). The PreToolUse hook adapter of that row is not built.
+Delivers the loop part of IMPLEMENTATION-PLAN.md row B7 (BACKLOG AUT-11). The PreToolUse hook adapter of that row is part 2 below.
 Code: `core/goal_loop.py`. Tests: `tests/test_b7_goal_loop.py` (scripted mock agent; no model, network or subprocess).
 
 ## D1. Inputs and outcome
@@ -57,8 +57,8 @@ agent is not called. The executor must search only the listed files: in-process 
 - A wrong-shaped or raising agent ends the step `not_done`. Any other error ends the goal `not_done`.
 
 ## D7. What this does NOT enforce
-- Nothing runs the gate as a hook. The loop gates the calls it is given and performs them through `agent.perform`; an agent that
-  acts by any other route is not seen.
+- The loop gates the calls it is given and performs them through `agent.perform`; an agent that acts by any other route is not
+  seen. The hook of part 2 is a separate entry that the loop does not use.
 - The mock agent is trusted in-process code. A real agent must not share the process, the log or the store.
 - `gate()` still accepts a caller-built grant from in-process code.
 - The evidence kind of a gathered item is the agent's claim; only freshness, kind match and self-grounding are checked, not
@@ -70,3 +70,47 @@ agent is not called. The executor must search only the listed files: in-process 
 - Nothing checks that `search` reads only the files it was handed.
 - An approval consumed by a call whose `perform` then fails is spent; it has no receipt, and the call is asked again.
 - Turns, tokens, cost and wait time are not counted. No `kit-run` wiring and no command line.
+
+## Part 2: the PreToolUse gate hook (0.25.38)
+Code: `adapters/claude_code_gate_hook.py`. Tests: `tests/test_b7_gate_hook.py` (the hook run as a subprocess under
+`hook_failclosed.py` with synthetic events; no model, network or client session).
+
+**Read this first.** The gate needs a uid other than the agent's (DEPLOYMENT.md D2). A hook started by the client runs under the
+client's uid, and `kit-gated-run` starts the client under the operator's own. With a true `--agent-uid` the gate blocks every call
+(`gate_error`; one test runs the real file this way). The adapter is usable only if something runs it under another uid than the
+client. The kit provides no such switch and has tested none. A false `--agent-uid` gives no protection: the agent can then rewrite
+the log, the approvals and the kit (BACKLOG AUT-44, AUT-01).
+
+## D8. One hook for one approved step
+The operator names on the command line `--goal-id`, `--step` (the step record), `--digest` (its approved `step_digest`),
+`--log-dir`, `--checkpoint-dir`, `--evidence`, `--workdir`, `--agent-uid`, `--agent-gids` and any `--agent-config`. Nothing of
+this comes from the hook input. `--step`, `--log-dir`, `--checkpoint-dir`, `--evidence` and `--agent-config` are refused when they
+are the work directory or lie in it (symlinks resolved). The event's `cwd` must lie in the work directory. Each call goes through
+`autonomy_roles.gate_step` with `PERSISTED` state; the tool name is passed unchanged.
+
+## D9. Answers
+Exit 0 with no output only for `allow` of the whole call. The hook never emits a permission decision, so the client's permission
+rules still apply. Everything else is exit 2 with one line of codes: `blocked <outcome> <reason_code> [partial] [question <id>]`,
+or `blocked refused <code>` before the gate (`bad_args`, `bad_input`, `path_in_workdir`, `cwd_outside_workdir`,
+`step_unreadable`, `error`). A search the gate admits only partially is blocked, because a hook cannot narrow what the tool reads.
+
+## D10. Parked calls
+The first such call records one question; the same call again reports the same id. A human answers with `autonomy_gate.answer`
+(AUT-85: there is no CLI). The same call is then allowed once, in this run or a later one, and the hook writes a receipt that says
+the call was allowed, not that it ran. If the receipt cannot be written the call is blocked.
+
+## D11. Hooks take turns
+Each hook holds an exclusive `flock` on the evidence directory around the gate call and the receipt. Without it a second identical
+call could arrive between the two, open a new question, and make the receipt fail: both blocked and the approval lost. The lock
+serializes hook processes only, not other callers of the gate. A hook that waits too long is blocked by the wrapper's timeout.
+
+## D12. What part 2 does NOT enforce
+- A same-uid agent can rewrite the step file, the log with its checkpoint, the evidence store or the kit (D2 is a precondition the
+  hook cannot create).
+- Hooks can be switched off by settings, flags or mods, and a client not started through the launcher need not run this one.
+- Not verified with a live client.
+- A client that fails to execute an allowed call has still used up the approval.
+- A crash of the interpreter or a hang becomes a block only under `hook_failclosed.py`; the hook has no timer of its own.
+- `kit-gated-run` cannot take this hook as it is: it refuses an absolute hook argument inside the work directory, and `--workdir`
+  names that directory (`program_in_workdir`).
+- No `kit-run` wiring, no bounded shell, no composition (B10), no change to what the gate decides.

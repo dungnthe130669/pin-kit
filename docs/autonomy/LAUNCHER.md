@@ -5,8 +5,8 @@
 would not run. Code: `adapters/claude_code_launch.py` (vendor-specific, so outside `core/`), `adapters/hook_failclosed.py`
 (the hook wrapper), tests `tests/test_gated_launch.py` (a fake CLI, no model call).
 
-**What it does not do.** The launcher does not make the gate's decisions: the operator's hook does (wiring `gate()` into a
-hook is AUT-11, still open). It does not protect a run from an agent that runs as the same uid: such an agent can rewrite
+**What it does not do.** The launcher does not make the gate's decisions: the operator's hook does. The kit's own gate hook is
+`adapters/claude_code_gate_hook.py` (B7-DECISIONS.md part 2; the launcher does not select it, see "The gate hook" below). It does not protect a run from an agent that runs as the same uid: such an agent can rewrite
 the hook, the kit, the CLI or its config outside the workdir, kill the hook, or read the run's credentials. There is no
 sandbox and no separate gate uid. It checks one start-up, for one CLI version (2.1.358).
 
@@ -26,6 +26,18 @@ planted through `PYTHONPATH` and the cwd (`shlex`, `sitecustomize`, `usercustomi
   `PYTHONPATH` or the user site has already executed by then. That is why -I is the only supported start.
 - Under -I, `site` still processes `.pth` files and `sitecustomize` in site-packages. An agent-writable site-packages is
   deployment requirement D1 (and AUT-47), not something the launcher checks.
+
+## The gate hook
+`adapters/claude_code_gate_hook.py` can be given as the hook program. It does **not** work in a plain `kit-gated-run`: the gate
+needs a uid other than the agent's, the client and its hook run under the operator's uid, and with a true `--agent-uid` every call
+is blocked (`gate_error`). It is usable only if something runs the hook under another uid than the client; the kit neither provides
+nor has tested that. Never pass a false uid: it removes the protection. The program and its arguments (placeholders in capitals):
+
+    PYTHON -I KIT/adapters/claude_code_gate_hook.py --goal-id ID --step STEP.json --digest HEX --log-dir DIR
+      --checkpoint-dir DIR --evidence DIR --workdir WORKDIR --agent-uid AGENT_UID --agent-gids AGENT_GID[,...] [--agent-config DIR]
+
+All paths are absolute. The launcher itself refuses an absolute hook argument inside the work directory (`program_in_workdir`), so
+`--workdir` here conflicts with that check: the launcher cannot run this hook as it is (open in AUT-11).
 
 ## How it starts a run
 

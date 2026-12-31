@@ -47,6 +47,9 @@ function of (hook, event, decision, failure). No `tool_input`, no reason text, n
   unmatched -> `default` (deny if the `allow` key is PRESENT - `{"allow": []}` allows nothing, 0.19.0 - else allow); unreadable config -> deny. The config is validated strictly (0.18.0): unknown keys, non-list/non-string lists and a `default` outside allow/ask/deny deny every tool. **Default-deny semantics (0.19.0):** a present `allow` key, even empty, makes unmatched tools `deny`; an explicit `null` for `deny`/`ask`/`allow`/`default` is a configuration error (every tool denied), never "absent". Every reference hook runs under `hook_contract.guarded_main`: any exception (MemoryError included) is a deny decision, exit 2.
 Both take `--exit-style neutral|exit2-blocks` (or `KIT_HOOK_EXIT_STYLE`).
 
+Not one of these: `adapters/claude_code_gate_hook.py`, the autonomy gate hook (docs/autonomy/B7-DECISIONS.md part 2). It takes no
+`--exit-style`: exit 2 blocks, exit 0 prints nothing, and it needs a uid other than the client's.
+
 ## Testing your own hooks: `kit-hook-test`
 ```
 kit-hook-test "./my-hook --flag" fixtures.jsonl [--exit-style exit2-blocks] [--fail-mode closed] [--state-dir D] [--json]

@@ -44,7 +44,7 @@ path must be readable by the writer; a search-only ancestor is refused.
 
 ## D7. What this does NOT enforce
 - A generated definition is not a boundary by itself: provider settings, command-line agent definitions, extensions or a hand
-  edit can widen it. Only the gate decides a call, and nothing runs the gate as a hook yet (B7).
+  edit can widen it. Only the gate decides a call, and nothing ran the gate as a hook then (the adapter came in 0.25.38, B7-DECISIONS.md part 2).
 - `issue_grant` does not check that the plan or the step was approved: it compares the record with the digest the caller passes.
   The caller must take that digest from an approved plan, not from the record it is about to use.
 - `gate_step` ties the grant to its `step_id`, but `autonomy_gate.gate` is unchanged and still accepts a caller-built grant and
