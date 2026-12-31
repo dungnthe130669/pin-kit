@@ -206,6 +206,67 @@ class StepGrants(Base):
         self.assertEqual(self.issue(self.step("writer", ["read_workdir"]), reg3), frozenset())
 
 
+    def test_record_changed_during_issue_is_not_what_gets_issued(self):
+        s = self.step("writer", ["read_workdir"])
+        approved = ar.step_digest(s)
+        real = ar.load_roles
+
+        def change(*a, **kw):                      # another holder of the record edits it after the digest was taken
+            s["grant"].append("write_workdir")
+            return real(*a, **kw)
+        with mock.patch.object(ar, "load_roles", change):
+            self.assertEqual(ar.issue_grant(s, REG, approved), {"read_workdir"})
+
+
+class GateStep(Base):
+    def run_step(self, box, c, step, digest, **kw):
+        return ar.gate_step(c, step, digest, registry=REG, state={}, log_dir=box.log, anchor=box.anchor, ctx=box.ctx(),
+                            now="2026-01-01T00:00:00Z", evidence=box.store, **kw)
+
+    def write(self, box):
+        return call("Write", {"file_path": os.path.join(box.wd, "new.txt"), "content": "x"})
+
+    def test_grant_and_step_id_come_from_the_approved_step(self):
+        a = self.step("writer", ["read_workdir"], step_id="step-a")
+        b = self.step("writer", ["read_workdir", "write_workdir"], step_id="step-b")
+        for s, code in ((a, "outside_grant"), (b, "within_policy")):
+            box = self.box()
+            d, _, log = self.run_step(box, self.write(box), s, ar.step_digest(s))
+            self.assertEqual((d["reason_code"], log["step_id"]), (code, s["step_id"]))
+
+    def test_caller_cannot_pass_grants_or_step_id(self):
+        s = self.step("writer", ["read_workdir"])
+        box = self.box()
+        for kw in ({"grants": {"write_workdir"}}, {"step_id": "s2"}):
+            self.assertRaises(TypeError, self.run_step, box, self.write(box), s, ar.step_digest(s), **kw)
+
+    def test_unapproved_or_invalid_step_gets_nothing(self):
+        a = self.step("writer", ["read_workdir"])
+        b = self.step("writer", ["read_workdir", "write_workdir"], step_id="s2")
+        bad = self.step("verifier", ["write_workdir"])
+        box = self.box()
+        rd = call("Read", {"file_path": box.put("a.txt", "hello\n")})
+        for s, digest in ((b, ar.step_digest(a)), (bad, ar.step_digest(bad)), (None, None), ({1}, None)):
+            for c in (rd, self.write(box)):
+                with self.subTest(step=s, tool=c):
+                    d, esc, log = self.run_step(box, c, s, digest)
+                    self.assertEqual((d["outcome"], d["reason_code"], esc, log), ("deny", "outside_grant", None, None))
+
+    def test_record_changed_during_gate_step_changes_neither_grant_nor_step_id(self):
+        s = self.step("writer", ["read_workdir"])
+        approved = ar.step_digest(s)
+        real = ar.load_roles
+
+        def change(*a, **kw):
+            s["grant"].append("write_workdir")
+            s["step_id"] = "s2"
+            return real(*a, **kw)
+        box = self.box()
+        with mock.patch.object(ar, "load_roles", change):
+            d, _, log = self.run_step(box, self.write(box), s, approved)
+        self.assertEqual((d["reason_code"], log["step_id"]), ("outside_grant", "s1"))
+
+
 class Orchestrator(Base):
     def test_orchestrator_holds_only_read_and_dispatch(self):
         self.assertEqual(ar.ORCHESTRATOR_TOOLS, ("read", "dispatch"))
@@ -391,6 +452,46 @@ class Materializer(Base):
         self.assertRaises(ValueError, self.mat, registry=reg2)
         self.assertEqual(os.listdir(self.out), [])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "none")))
+
+    def test_record_changed_during_materialize_is_not_what_gets_written(self):
+        role = self.roles()["writer"]
+        real = cca._check_dir
+
+        def change(*a, **kw):
+            role["role_id"] = "../escaped"
+            role["purpose"] = "x\ntools: Bash"
+            return real(*a, **kw)
+        with mock.patch.object(cca, "_check_dir", change):
+            p = self.mat(role)
+        self.assertEqual(p, os.path.join(self.out, "writer.md"))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "escaped.md")))
+        self.assertNotIn("tools: Bash", self.read(p))
+
+    def test_file_name_is_a_plain_basename(self):
+        # behind role_errors and load_roles: both are stubbed so the name check itself answers
+        role = dict(self.roles()["writer"], role_id="../escaped")
+        with mock.patch.object(cca.ac, "role_errors", return_value=[]), \
+                mock.patch.object(cca.ar, "load_roles", return_value={"../escaped": role}), \
+                mock.patch.object(cca.ar, "fill", side_effect=lambda t, s, reg: copy.deepcopy(t)):
+            self.assertRaises(ValueError, self.mat, role)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "escaped.md")))
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_role_without_tools_is_refused(self):
+        p = self.roles_file(lambda d, r: r["writer"].update(tools_allowed=[]))
+        self.assertRaises(ValueError, self.mat, ar.load_roles(REG, p)["writer"], roles_path=p)
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_refuses_dotdot_in_out_dir(self):
+        for parts in (("named",), ("other", "nested"), ("other", "named")):
+            os.makedirs(os.path.join(self.tmp, *parts))
+        link = os.path.join(self.tmp, "link")
+        os.symlink(os.path.join(self.tmp, "other", "nested"), link)
+        for d in (os.path.join(link, "..", "named"), os.path.join(self.out, "..", "out")):
+            with self.subTest(d=d):
+                self.assertRaises(ValueError, self.mat, out_dir=d)
+        for d in (self.out, os.path.join(self.tmp, "named"), os.path.join(self.tmp, "other", "named")):
+            self.assertEqual(os.listdir(d), [])
 
     def test_failed_write_leaves_no_file(self):
         with mock.patch.object(cca.os, "write", side_effect=OSError("disk full")):

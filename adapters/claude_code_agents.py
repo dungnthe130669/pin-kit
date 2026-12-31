@@ -4,7 +4,7 @@ The file is a description for the provider, NOT a permission boundary: only the 
 as a hook yet (docs/autonomy/B6-DECISIONS.md D7)."""
 import json, os, re, unicodedata
 
-from core import autonomy_check as ac, autonomy_roles as ar
+from core import autonomy_check as ac, autonomy_policy as pol, autonomy_roles as ar
 
 ROLE_TIER_ALIASES = {"low": "haiku", "mid": "sonnet", "high": "opus"}
 TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
@@ -23,6 +23,8 @@ def _tools(role, reg):
         if reg["tools"][cls].get("unbounded") or not mine:       # an empty tools line would mean "every tool"
             raise ValueError("role: a tool class cannot be listed as claude-code tools")
         names += mine
+    if not names:                                                # likewise for a role without tool classes
+        raise ValueError("role: no tools to list in a subagent definition")
     if any(n in SPAWN_TOOLS or not TOOL_NAME.fullmatch(n) for n in names):
         raise ValueError("role: a tool name is not allowed in a subagent definition")
     return sorted(set(names))
@@ -44,6 +46,8 @@ def _render(role, max_turns, reg):
 def _check_dir(out_dir, allow_config_dir, config_dirs):
     if not (isinstance(out_dir, str) and os.path.isabs(out_dir)):
         raise ValueError("out_dir must be an absolute path")
+    if os.pardir in out_dir.split(os.sep):                       # normpath would drop it before the symlink check sees it
+        raise ValueError("out_dir has a '..' component")
     path = os.path.normpath(out_dir)
     if os.path.realpath(path) != path:
         raise ValueError("out_dir goes through a symlink")
@@ -73,6 +77,10 @@ def materialize(role, *, max_turns, out_dir, registry, roles_path=None, allow_co
     """Write <out_dir>/<role_id>.md and return its path. `role` must be a registered role, at most with its slots filled.
     Never overwrites, never creates a directory; ValueError or OSError means nothing was written. `config_dirs` adds to the
     configuration directories refused by default."""
+    try:
+        role = json.loads(pol.canonical(role))                 # a private copy: every check and every byte written uses it
+    except (TypeError, ValueError, RecursionError):
+        raise ValueError("role: invalid record") from None
     if ac.role_errors(role, registry):
         raise ValueError("role: invalid record")
     registered = ar.load_roles(registry, ar.ROLES_PATH if roles_path is None else roles_path).get(role["role_id"])
@@ -86,6 +94,8 @@ def materialize(role, *, max_turns, out_dir, registry, roles_path=None, allow_co
     data = _render(role, max_turns, registry)
     path = _check_dir(out_dir, allow_config_dir, config_dirs)
     name = role["role_id"] + ".md"
+    if os.path.basename(name) != name:
+        raise ValueError("role: the file name must be a plain basename")
     dfd = _open_dir(path)
     try:
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)

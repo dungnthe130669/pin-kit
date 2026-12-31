@@ -2,12 +2,12 @@
 """B6 (AUT-10): registered roles and per-step grants (docs/autonomy/B6-DECISIONS.md).
 
 Roles are data (core/data/roles.json). A plan step names one role, fills its two slots (purpose, inputs) and asks for a grant no
-wider than the role's tool classes. The grant is what the caller hands to the gate for that step; anything invalid, unknown or
-unreadable yields the empty grant. Nothing here runs a tool or calls the gate, and the step is bound to the digest the
-caller passes, and nothing here checks where that digest came from."""
+wider than the role's tool classes. gate_step hands the grant to the gate under that step's id; anything invalid, unknown or
+unreadable yields the empty grant. Nothing here runs a tool. The step is bound to the digest the caller passes, and nothing
+here checks where that digest came from. autonomy_gate.gate still accepts a caller-built grant; nothing forces gate_step."""
 import copy, hashlib, json, os, re
 
-from core import autonomy_check as ac, autonomy_policy as pol
+from core import autonomy_check as ac, autonomy_gate, autonomy_policy as pol
 
 ROLES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "roles.json")
 REQUIRED_ROLES = ("researcher", "writer", "verifier", "planner")
@@ -109,14 +109,35 @@ def step_errors(step, reg, roles):
     return []
 
 
-def issue_grant(step, reg, approved_digest, roles_path=ROLES_PATH):
-    """The capability set for ONE plan step, to pass as `grants` to the gate for that step only. Empty on any defect."""
+def _approved(step, reg, approved_digest, roles_path):
+    """-> a private copy of the step iff it matches the digest and passes every check, else None. The step is read once: the copy
+    is parsed from the very text that was hashed, so a record changed afterwards changes nothing."""
     try:
-        if step_digest(step) != approved_digest or step_errors(step, reg, load_roles(reg, roles_path)):
-            return frozenset()
-        return frozenset(step["grant"])
+        text = pol.canonical(step)
+        snap = json.loads(text)
+        if hashlib.sha256(text.encode()).hexdigest() != approved_digest or step_errors(snap, reg, load_roles(reg, roles_path)):
+            return None
+        return snap
     except Exception:          # fail closed: whatever cannot be checked is not granted
-        return frozenset()
+        return None
+
+
+def issue_grant(step, reg, approved_digest, roles_path=ROLES_PATH):
+    """The capability set of ONE plan step. Empty on any defect."""
+    snap = _approved(step, reg, approved_digest, roles_path)
+    return frozenset() if snap is None else frozenset(snap["grant"])
+
+
+def gate_step(call, step, approved_digest, *, registry, state, log_dir, anchor, ctx, now=None, evidence_ids=(), evidence=None,
+              roles_path=ROLES_PATH):
+    """autonomy_gate.gate for one approved plan step -> (decision, escalation_record, log_record). The grant and the step_id both
+    come from one copy of the step; the caller passes neither. A step that is invalid or does not match the digest is denied
+    `outside_grant` without reaching the gate, so nothing is logged under an id it claims."""
+    snap = _approved(step, registry, approved_digest, roles_path)
+    if snap is None:
+        return autonomy_gate._result("outside_grant"), None, None
+    return autonomy_gate.gate(call, step_id=snap["step_id"], grants=frozenset(snap["grant"]), registry=registry, state=state,
+                              log_dir=log_dir, anchor=anchor, ctx=ctx, now=now, evidence_ids=evidence_ids, evidence=evidence)
 
 
 def orchestrator_grant(reg):
