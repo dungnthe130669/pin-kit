@@ -65,12 +65,19 @@ def autonomy(a):
             return fail("--log-dir does not combine with " + f)
     if "--checkpoint-dir" not in a:                  # without it no goal can be verified
         return fail("--log-dir needs --checkpoint-dir DIR")
+    if _argv._walk(a, _argv.SPECS["kit-kpi"])[1]:
+        return fail("usage: kit-kpi --log-dir DIR --checkpoint-dir DIR [--json]")
     try:
         report = autonomy_kpi.compute(a[a.index("--log-dir") + 1], a[a.index("--checkpoint-dir") + 1])
         if not report["goals"]:
             return fail("no goals in log directory")
         print(json.dumps(report, indent=1, sort_keys=True) if "--json" in a else autonomy_kpi.render_text(report))
+        for goal, g in sorted(report["goals"].items()):
+            if g.get("checkpoint"):
+                fail("%s: checkpoint %s" % (safety.redact_identifier(goal), g["checkpoint"]))
         return autonomy_kpi.exit_code(report)
+    except autonomy_kpi.BadCheckpointDir as e:
+        return fail("checkpoint directory unreadable (%s)" % e.code)
     except autonomy_kpi.Malformed as e:
         return fail("%s: malformed %s line %d" % (e.goal_id, e.which, e.line_no))
     except autonomy_kpi.Unreadable as e:

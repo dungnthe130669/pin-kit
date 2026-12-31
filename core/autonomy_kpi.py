@@ -65,6 +65,12 @@ class Unreadable(Exception):
         self.goal_id, self.code = safety.redact_identifier(goal_id), code
 
 
+class BadCheckpointDir(Exception):
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
+
+
 # ---------- reading ----------
 
 def _regular(path, goal_id):
@@ -123,6 +129,15 @@ def load_goal(log_dir, goal_id):
             _lines(os.path.join(log_dir, goal_id + SIDE), goal_id, "escalations"))
 
 
+def _checkpoint_dir(cp_dir):
+    """A checkpoint directory that cannot be listed and searched is bad input, not a goal without a checkpoint."""
+    try:
+        os.listdir(cp_dir)
+        os.stat(os.path.join(cp_dir, "."))
+    except OSError as e:
+        raise BadCheckpointDir(errno.errorcode.get(e.errno, "EIO")) from None
+
+
 def _anchor(cp_dir, goal_id):
     if not cp_dir:
         return None
@@ -156,13 +171,14 @@ def _rereadable(e, reg):
 
 def _replay(records, sidecar, reg):
     """Walk one goal's records in order, as the gate replays them, but count what does not fit instead of refusing.
-    -> {overreach, re_ask, unlogged, linked (escalation ids of gate records)}."""
+    -> {overreach, re_ask, unlogged, orphans (gate records with no escalation record of their own)}."""
     escs = {e["escalation_id"]: e for e in sidecar if _str(e, "escalation_id")}
-    state, linked, overreach, re_ask, unlogged = {}, set(), 0, 0, 0
+    state, linked, overreach, re_ask, unlogged, gates = {}, set(), 0, 0, 0, 0
     for r in records:
         gid, kind = _str(r, "gate_decision_id"), _str(r, "kind")
         if kind == "gate":
-            e = escs.get(gid)
+            gates += 1
+            e = None if gid in linked else escs.get(gid)      # one escalation record serves one gate record
             if e is None:
                 unlogged += 1
                 continue
@@ -184,7 +200,8 @@ def _replay(records, sidecar, reg):
             if _str(r, "chosen") == "allow":
                 _, caps = _caps(e, reg)
                 stop_listed = any(c is None or c["deny_class"] for c in caps)
-                overreach += bool((human and not approved) or (not human and stop_listed)
+                lost = gates > len(linked)      # the approval may be in a missing record: not judged, so the count is a lower bound
+                overreach += bool((human and not approved and not lost) or (not human and stop_listed)
                                   or e.get("condition") is not None or e.get("rule_id") is not None)
         elif kind == "answer":
             fp = _str(escs.get(gid) or {}, "action_fingerprint")
@@ -203,7 +220,7 @@ def _replay(records, sidecar, reg):
         elif r.get("gate_decision_id") and gid not in linked:
             unlogged += 1
     unlogged += len(set(escs) - linked)
-    return {"overreach": overreach, "re_ask": re_ask, "unlogged": unlogged}
+    return {"overreach": overreach, "re_ask": re_ask, "unlogged": unlogged, "orphans": gates - len(linked)}
 
 
 def escalations(records, sidecar):
@@ -241,10 +258,12 @@ def _count(num):
 def compute(log_dir, cp_dir):
     """-> {"metrics", "goals", "overreach_scope"}; {"goals": {}} when the directory holds no goal log. Raises Malformed, Unreadable,
     OSError (the directory itself)."""
+    _checkpoint_dir(cp_dir)
     ids = goals(log_dir)
     reg = pol.load_registry()
     per_goal, t = {}, dict.fromkeys(("human", "not_rule_hit", "gated", "nags", "conflicts", "escalations", "overreach", "re_ask",
-                                     "unlogged", "gate_errors", "done_alone", "finished"), 0)
+                                     "unlogged", "gate_errors", "done_alone", "finished", "orphans", "rule_hit_only",
+                                     "unclassified"), 0)
     for goal in ids:
         records, sidecar = load_goal(log_dir, goal)
         try:
@@ -265,20 +284,28 @@ def compute(log_dir, cp_dir):
         keys = [k for _, k in escs if k]
         t["re_ask"] += rp["re_ask"] + len(keys) - len(set(keys))
         t["unlogged"] += rp["unlogged"] + bool(errs)
+        t["orphans"] += rp["orphans"]
         t["gate_errors"] += sum(e.get("reason_code") == "gate_error" for e in
                                 ({_str(x, "escalation_id"): x for x in sidecar if _str(x, "escalation_id")}.get(_str(r, "gate_decision_id")) or {} for r in gates))
         outcome = next((_str(r, "chosen") for r in reversed(records)
                         if _str(r, "kind") == "verify" and _str(r, "step_id") == "goal"), None)
         if outcome in ("goal_done", "goal_not_done"):
             t["finished"] += 1
-            t["done_alone"] += outcome == "goal_done" and not any(map(_human, records))
+            inputs = [_str(r, "gate_decision_id") for r in records if _human(r)]
+            t["done_alone"] += outcome == "goal_done" and not inputs
+            if outcome == "goal_done" and inputs:       # did every input answer a rule_hit? A missing escalation record cannot say
+                if all(cond.get(g) == "rule_hit" for g in inputs):
+                    t["rule_hit_only"] += 1
+                elif rp["orphans"] and all(g is not None and (g not in cond or cond[g] == "rule_hit") for g in inputs):
+                    t["unclassified"] += 1
         per_goal[goal] = {"verified": not errs, "chain_error_count": len(errs), "records": len(records), "gated": len(gates),
                           "escalations": len(escs)}
+        if "checkpoint unreadable" in errs:
+            per_goal[goal]["checkpoint"] = "unreadable"
     if not ids:
         return {"goals": {}}
     m = {
-        "autonomy_rate": _ratio(t["done_alone"], t["finished"], "finished goals",
-                                reason="Group A exclusion not applied: records do not show whether the goal itself required the action"),
+        "autonomy_rate": _ratio(t["done_alone"], t["finished"], "finished goals"),
         "human_inputs_per_100": _ratio(t["human"], t["not_rule_hit"], "non-stop-list decisions", 100),
         "nag_rate": _ratio(t["nags"], t["gated"], "gated items", 100),
         "overreach": _count(t["overreach"]),
@@ -288,6 +315,21 @@ def compute(log_dir, cp_dir):
         "gate_errors": _ratio(t["gate_errors"], t["gated"], "gated items",
                               reason="a gate_error park whose write failed has no record and is not counted"),
     }
+    if t["rule_hit_only"]:          # KPI.md excludes a Group A hit the goal itself required, which no record shows
+        m["autonomy_rate"] = _unavailable(
+            "between %s (every human input counted) and %s (%d goal(s) whose inputs all answer rule_hit escalations counted as "
+            "autonomous): records do not show whether the goal itself required the action"
+            % (round(t["done_alone"] / t["finished"], 4), round((t["done_alone"] + t["rule_hit_only"]) / t["finished"], 4),
+               t["rule_hit_only"]))
+    if t["orphans"]:                # what reads an escalation record is not printed as a clean number
+        missing = "%d gate record(s) have no escalation record" % t["orphans"]
+        for name in ("human_inputs_per_100", "nag_rate", "group_c_share", "gate_errors") + (("autonomy_rate",) if t["unclassified"] else ()):
+            m[name] = _unavailable(missing)
+        for name in ("overreach", "re_ask"):
+            if m[name]["num"]:
+                m[name]["reason"] = "lower bound: " + missing
+            else:
+                m[name] = _unavailable(missing)
     if not all(g["verified"] for g in per_goal.values()):     # every computed metric uses every goal
         for v in m.values():
             if v["status"] == "OK":
@@ -311,7 +353,7 @@ def render_text(report):
         part = "" if m["den"] is None else " (%d/%d)" % (m["num"], m["den"])
         note = " [%s]" % m["reason"] if m["reason"] else ""
         if name == "overreach":
-            note = " (records show gate allows only; calls without a gate record are not counted)"
+            note += " (records show gate allows only; calls without a gate record are not counted)"
         out.append("%s: %s%s %s%s target (proposed): %s" % (name, m["value"], part, m["status"], note, TARGETS[name]))
     for goal, g in sorted(report["goals"].items()):
         shown = safety.redact_identifier(goal)
@@ -327,6 +369,8 @@ def render_text(report):
 def trace_decision(log_dir, decision_id, cp_dir=None):
     """-> (exit code, payload): 0 verified, 1 the goal's chain does not verify, (2, None) not found. Every goal is parsed first, so a
     damaged log is reported instead of raising inside the query."""
+    if cp_dir is not None:
+        _checkpoint_dir(cp_dir)
     for goal in goals(log_dir):
         load_goal(log_dir, goal)
         _anchor(cp_dir, goal)

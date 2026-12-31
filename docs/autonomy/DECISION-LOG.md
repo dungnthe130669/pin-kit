@@ -74,9 +74,10 @@ kit-trace decision <decision_id> --dir DIR [--checkpoint-dir DIR] [--json]
 - This form is meant when the first argument is `decision`, `--dir` is given and `--out` is not. Otherwise the older forms apply:
   to trace a log file named `decision`, give it as `./decision` or leave out `--dir`.
 - `--checkpoint-dir` is where the external checkpoints are. Without it no chain can be verified, so the result is UNVERIFIED
-  (exit 1). Evidence ids are printed, not resolved.
+  (exit 1). One that is given but is not a readable directory is bad input (exit 2). Evidence ids are printed, not resolved.
 - Exit 0: found and the goal's chain verifies. Exit 1: found but `chain_errors` is non-empty (output still printed, marked
-  UNVERIFIED). Exit 2: usage error, id not found, or a malformed or unreadable log.
+  UNVERIFIED). Exit 2: usage error (extra arguments included), id not found, a malformed or unreadable log, or an unreadable
+  checkpoint directory.
 - Output (JSON with `--json`):
   `{goal_id, decision, chain_errors: [...], step_trail: [records of the same step_id up to and including this one, log order],
   escalations: [escalation records the trail's gate decisions link to]}`

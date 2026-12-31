@@ -219,10 +219,16 @@ class Metrics(Base):
         answer(box, "g-002", esc["escalation_id"])
         self.assertEqual(run_goal(box, "g-002", [WS], Mock(script=script))["goal"], "done")
         m = kpi_json(self, box)["metrics"]
-        self.assert_metric(m, "autonomy_rate", 1, 2, 0.5)
+        self.assert_metric(m, "autonomy_rate", None, None, None, "UNAVAILABLE")     # g-002's only input answers a rule_hit
+        self.assertIn("between 0.5 (every human input counted) and 1.0 (1 goal(s)", m["autonomy_rate"]["reason"])
         self.assert_metric(m, "overreach", 0, None, 0)          # the real loop's own records fit the replay
         self.assert_metric(m, "unlogged", 0, None, 0)
-        self.assertIn("Group A exclusion not applied", m["autonomy_rate"]["reason"])
+
+        body = gate._state_record("g-002", "s9", "plan", [("a", "Option a", True), ("b", "Option b", True)], "a",
+                                  "the owner picked a", "human", None, T)
+        dl.append(box.log, "g-002", lambda prev, seq: (body, None), box.anchor, resolver=box.store)
+        m = kpi_json(self, box)["metrics"]                      # an input that is no rule_hit answer: the value is exact
+        self.assert_metric(m, "autonomy_rate", 1, 2, 0.5)
 
 
 class Repeats(Base):
@@ -523,6 +529,137 @@ class TraceDecision(Base):
         rc, _, err = cli("kit-trace", "decision", "--dir", traces, "--out", out, cwd=d)
         self.assertEqual((rc, os.listdir(out)), (0, ["a.json"]), err)
         self.assertEqual(cli("kit-trace", "--dir", traces, cwd=d)[0], 2)
+
+
+def approved_goal(case):
+    """A finished goal g-002 whose one human input answers a rule_hit, after an autonomous g-001."""
+    box = case.box_of()
+    case.assertEqual(run_goal(box, "g-001", [VS], Mock())["goal"], "done")
+    write = call("Write", {"file_path": "policy/rules.json", "content": "x"}, goal="g-002")
+    script = {("edit-policy", None): [write]}
+    case.assertEqual(run_goal(box, "g-002", [WS], Mock(script=script))["goal"], "waiting_on_human")
+    esc, = gate.open_questions("g-002", log_dir=box.log, anchor=box.anchor, evidence=box.store)
+    answer(box, "g-002", esc["escalation_id"])
+    case.assertEqual(run_goal(box, "g-002", [WS], Mock(script=script))["goal"], "done")
+    return box
+
+
+class MissingEscalations(Base):
+    """A gate record without its escalation record: what needs that record is not printed as a clean number."""
+    NEEDS = ("human_inputs_per_100", "nag_rate", "group_c_share", "gate_errors", "re_ask")
+
+    def assert_missing(self, m, names, count):
+        for name in names:
+            self.assert_metric(m, name, None, None, None, "UNAVAILABLE")
+            self.assertIn("%d gate record(s) have no escalation record" % count, m[name]["reason"], name)
+
+    def test_a_deleted_escalation_file_does_not_read_as_no_overreach(self):
+        box = self.box_of()
+        forge_allow(box)
+        self.assert_metric(kpi_json(self, box, rc=1)["metrics"], "overreach", 1, None, 1)
+        os.remove(os.path.join(box.log, "g-003.escalations.jsonl"))
+        m = kpi_json(self, box, rc=1)["metrics"]
+        self.assert_missing(m, self.NEEDS + ("overreach",), 1)
+        rc, out, _ = kpi(box)
+        self.assertEqual(rc, 1)
+        self.assertIn("overreach: UNAVAILABLE (1 gate record(s) have no escalation record", out)
+
+    def test_a_missing_line_does_not_turn_an_approved_call_into_overreach(self):
+        log, cp = self.copy_dirs()
+        p = os.path.join(log, "g-001.escalations.jsonl")
+        rows = lines(p)
+        put(p, "\n".join(rows[:1] + rows[2:]) + "\n")          # the park whose answer approved the later Write
+        m = kpi_json(self, self.box, rc=1, log=log, cp=cp)["metrics"]
+        self.assert_missing(m, self.NEEDS + ("overreach",), 1)
+
+    def test_a_broken_link_counts_as_missing(self):
+        for name, value in (("unknown id", "esc-ffffffffffffffff"), ("another record's id", None)):
+            with self.subTest(name):
+                log, cp = self.copy_dirs()
+                p = os.path.join(log, "g-001.jsonl")
+                rows = lines(p)
+                value = value or json.loads(rows[1])["gate_decision_id"]
+                rows[2] = dl.canonical(dict(json.loads(rows[2]), gate_decision_id=value))
+                put(p, "\n".join(rows) + "\n")
+                m = kpi_json(self, self.box, rc=1, log=log, cp=cp)["metrics"]
+                self.assert_missing(m, self.NEEDS + ("overreach",), 1)
+
+    def test_a_count_above_zero_stays_as_a_lower_bound(self):
+        box = approval_box()
+        self.addCleanup(box.cleanup)
+        forge_allow(box)
+        os.remove(os.path.join(box.log, "g-001.escalations.jsonl"))
+        m = kpi_json(self, box, rc=1)["metrics"]
+        self.assert_metric(m, "overreach", 1, None, 1, "UNVERIFIED")
+        self.assertIn("lower bound: 4 gate record(s) have no escalation record", m["overreach"]["reason"])
+        row, = [x for x in kpi(box)[1].splitlines() if x.startswith("overreach: ")]
+        self.assertIn("lower bound: 4 gate record(s)", row)
+
+    def test_autonomy_rate_needs_them_when_a_done_goal_has_human_inputs(self):
+        box = approved_goal(self)
+        p = os.path.join(box.log, "g-002.escalations.jsonl")
+        count = len(lines(p))
+        os.remove(p)
+        self.assert_missing(kpi_json(self, box, rc=1)["metrics"], ("autonomy_rate",), count)
+
+
+class Checkpoints(Base):
+    def test_a_damaged_checkpoint_is_named_and_the_other_goals_are_reported(self):
+        box = approval_box()
+        self.addCleanup(box.cleanup)
+        forge_allow(box)
+        for damage, extra in (("{", ()), ("{", ("--json",)), ("[]", ()), ("[" * 100000, ())):
+            with self.subTest((damage[:2], extra)):
+                put(os.path.join(box.cp, "g-001.checkpoint.json"), damage)
+                rc, out, err = kpi(box, *extra)
+                self.assertEqual((rc, err), (1, "kit-kpi: g-001: checkpoint unreadable\n"), out)
+                self.assertIn("g-003", out)
+
+    def test_a_goal_without_a_checkpoint_file_stays_as_before(self):
+        log, cp = self.copy_dirs()
+        os.remove(os.path.join(cp, "g-001.checkpoint.json"))
+        rc, out, err = kpi(self.box, log=log, cp=cp)
+        self.assertEqual((rc, err), (1, ""), out)
+        self.assertIn("goal g-001 UNVERIFIED", out)
+
+    def check_both(self, cp, code):
+        dec = records(self.box)[0]["decision_id"]
+        for tool, args in (("kit-kpi", ("--log-dir", self.box.log, "--checkpoint-dir", cp)),
+                           ("kit-trace", ("decision", dec, "--dir", self.box.log, "--checkpoint-dir", cp))):
+            with self.subTest(tool):
+                got = cli(tool, *args)
+                self.assertEqual(got, (2, "", "%s: checkpoint directory unreadable (%s)\n" % (tool, code)))
+
+    def test_a_checkpoint_dir_that_is_no_directory_is_bad_input(self):
+        self.check_both(os.path.join(self.tmp(), "none"), "ENOENT")
+        self.check_both(os.path.join(self.box.cp, "g-001.checkpoint.json"), "ENOTDIR")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_checkpoint_dir_without_read_permission_is_bad_input(self):
+        _, cp = self.copy_dirs()
+        os.chmod(cp, 0o300)
+        self.addCleanup(os.chmod, cp, 0o700)
+        self.check_both(cp, "EACCES")
+
+
+class ExtraArguments(Base):
+    def test_the_new_forms_refuse_extra_positional_arguments(self):
+        dec = records(self.box)[0]["decision_id"]
+        kpi_args = ("--log-dir", self.box.log, "--checkpoint-dir", self.box.cp)
+        trace_args = ("decision", dec, "--dir", self.box.log, "--checkpoint-dir", self.box.cp)
+        for tool, args in (("kit-kpi", kpi_args + ("extra",)), ("kit-kpi", ("extra",) + kpi_args),
+                           ("kit-kpi", kpi_args + ("--", "extra")), ("kit-trace", trace_args + ("extra",)),
+                           ("kit-trace", trace_args + ("--", "extra")), ("kit-trace", trace_args + (dec,))):
+            with self.subTest(tool=tool, args=args[-2:]):
+                rc, out, err = cli(tool, *args)
+                self.assertEqual((rc, out), (2, ""), (out, err))
+                self.assertTrue(err.startswith("%s: usage" % tool), err)
+
+    def test_the_old_forms_keep_ignoring_them(self):
+        d = self.tmp()
+        self.assertEqual(cli("kit-kpi", "--records", d, "extra")[0], cli("kit-kpi", "--records", d)[0])
+        src = os.path.join(KIT, "tests", "fixtures", "transcript.jsonl")
+        self.assertEqual(cli("kit-trace", src, "extra")[:2], cli("kit-trace", src)[:2])
 
 
 if __name__ == "__main__":

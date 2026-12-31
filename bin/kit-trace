@@ -29,7 +29,7 @@ def decision(a):
         if f in a:
             return fail("usage error: kit-trace decision does not take " + f)
     did = a[1] if len(a) > 1 and not a[1].startswith("--") else None
-    if did is None:
+    if did is None or _argv._walk(a, _argv.SPECS["kit-trace"])[1] != ["decision", did]:
         return fail("usage: kit-trace decision DECISION_ID --dir DIR [--checkpoint-dir DIR] [--json]")
     if not re.match(r"^dec-[0-9a-f]{16}\Z", did):
         return fail("bad decision id")
@@ -39,6 +39,8 @@ def decision(a):
             return fail("decision %s not found" % did)
         print(json.dumps(payload, indent=1, sort_keys=True) if "--json" in a else autonomy_kpi.render_trace_text(payload))
         return rc
+    except autonomy_kpi.BadCheckpointDir as e:
+        return fail("checkpoint directory unreadable (%s)" % e.code)
     except autonomy_kpi.Malformed as e:
         return fail("%s: malformed %s line %d" % (e.goal_id, e.which, e.line_no))
     except autonomy_kpi.Unreadable as e:

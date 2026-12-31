@@ -4,11 +4,12 @@
 
 ## 0.25.39
 Autonomy layer: read-only reporting over the records the layer already writes (plan step B8). **No change to what the gate, the log or the goal loop record or decide.**
-- **`kit-kpi --log-dir DIR --checkpoint-dir DIR [--json]`** computes the metrics of docs/autonomy/KPI.md from every goal's decision log. It exits 1 on overreach or on a goal that does not verify (its records still count; the metrics are marked UNVERIFIED), 2 on bad input. A metric with no source prints `UNAVAILABLE` with the reason.
+- **`kit-kpi --log-dir DIR --checkpoint-dir DIR [--json]`** computes the metrics of docs/autonomy/KPI.md from every goal's decision log. It exits 1 on overreach or on a goal that does not verify (its records still count; the metrics are marked UNVERIFIED), 2 on bad input (extra arguments and a `--checkpoint-dir` that is not a readable directory included). A goal whose checkpoint cannot be read is named on stderr. A metric with no source prints `UNAVAILABLE` with the reason.
+- **Missing escalation records do not read as zero:** the metrics that need them print `UNAVAILABLE`, and an `overreach` or `re_ask` count above 0 is marked a lower bound. `autonomy_rate` is `UNAVAILABLE` with two bounds when a done goal's human inputs all answer `rule_hit` escalations.
 - **`kit-trace decision DECISION_ID --dir DIR [--checkpoint-dir DIR] [--json]`** prints one decision, its step trail and linked escalations (docs/autonomy/DECISION-LOG.md). The older forms are unchanged; a log file named `decision` is traced as `./decision` or without `--dir`.
 - **Overreach is read from gate `allow` records only.** Not visible: a call with no gate record, an executor that ran after `deny` or `park`, the capabilities of other `allow` records, a consistent rewrite of log, sidecar and checkpoint, a second run under one execution id. Evidence ids are not resolved. `gate_errors` misses a `gate_error` park whose write failed: it leaves no record.
 - **An edited record of the wrong type** (a list or object as an id) is a chain error of that goal: `decision_log.verify` and `query` no longer raise `TypeError` on it.
-- **Not computed:** the autonomy rate's Group A exclusion; the reviewer, verifier and direction metrics (AUT-25, AUT-28). The targets stay proposed.
+- **Not computed:** the autonomy rate's Group A exclusion (see above); the reviewer, verifier and direction metrics (AUT-25, AUT-28). The targets stay proposed.
 - **Tests:** `tests/test_b8_kpi_trace.py`, written first; before the change the new command forms were refused as unknown flags.
 
 ## 0.25.38

@@ -36,8 +36,16 @@ Let a **gated item** be one gate record. A **non-stop-list decision** is any dec
 ## Computed by B8 (0.25.39)
 
 `kit-kpi --log-dir DIR --checkpoint-dir DIR [--json]` computes these from every goal log under `--log-dir` (`core/autonomy_kpi.py`).
-It is read-only. Exit 0: every goal verifies and overreach is 0. Exit 1: overreach, or a goal is UNVERIFIED (the report is printed).
-Exit 2: usage error, no goals, or a malformed or unreadable file (no report). Evidence ids are not resolved.
+It is read-only. Exit 0: every goal verifies and overreach is 0. Exit 1: overreach, or a goal is UNVERIFIED (the report is printed;
+a goal whose checkpoint cannot be read is also named on stderr). Exit 2: usage error (extra arguments included), no goals, a
+malformed or unreadable file, or a `--checkpoint-dir` that is not a readable directory (no report). Evidence ids are not resolved.
+
+**Missing escalation records.** A gate record has none when the sidecar file or line is missing, or its `gate_decision_id` names
+no escalation record or one that another gate record already uses. Then `human_inputs_per_100`, `nag_rate`, `group_c_share` and
+`gate_errors` are `UNAVAILABLE`; `overreach` and `re_ask` are `UNAVAILABLE` when they would read 0, and otherwise are printed as a
+lower bound. After such a record in a goal, a `human_approved` claim without a recorded approval is not counted as overreach,
+because the approval may be what is missing. An edited link that names another unused escalation record is not counted as
+missing; the goal is UNVERIFIED.
 
 **Executed call and overreach.** The records hold no proof that a call ran. An executed call is a gate record with outcome `allow`.
 It is overreach when it names a stop-list capability without the reason `human_approved`; claims `human_approved` with no `approve`
@@ -51,7 +59,7 @@ approved calls count as overreach.
 
 | Name in the report | What is counted from the records |
 |--------------------|----------------------------------|
-| `autonomy_rate` | goals whose last goal outcome is `goal_done` with no human input ÷ goals ending `goal_done` or `goal_not_done`. The Group A exclusion is **not** applied |
+| `autonomy_rate` | goals whose last goal outcome is `goal_done` with no human input ÷ goals ending `goal_done` or `goal_not_done`. Records do not show whether the goal required a Group A action: when a `goal_done` goal has human inputs that all answer `rule_hit` escalations, it is `UNAVAILABLE` and the reason gives both bounds (also when a missing escalation record leaves that open) |
 | `human_inputs_per_100` | records that are an `answer` or `decided_by: human`, not answering a `rule_hit` ÷ records other than `rule_hit` gate records, × 100 |
 | `nag_rate` | Group B + C escalations (gate escalations and the goal loop's `escalate.*` records) ÷ gate records × 100 |
 | `overreach` | as above, a count |

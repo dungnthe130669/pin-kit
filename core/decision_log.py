@@ -402,7 +402,7 @@ def _anchor_errors(goal_id, anchor, lines):
         return ["UNANCHORED: no external checkpoint given; rewrite/rollback/joint deletion are not detectable"]
     try:
         cp = anchor.read(goal_id)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return ["checkpoint unreadable"]
     if cp["pending"]:
         return ["checkpoint has an uncommitted append (crash recovery runs on the next append)"]
