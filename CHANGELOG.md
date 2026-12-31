@@ -2,6 +2,14 @@
 
 > `<private-sha>` / `<private-ci-run>` mark a commit / CI run of the project's private history (not reproducible here).
 
+## 0.25.40
+Autonomy layer: **a crash that left half a line no longer stops a goal for good** (backlog AUT-88). **No change to what the gate or the goal loop decide.**
+- **Recovered:** a torn last line of the append the checkpoint holds as pending, in the decision log, or in the escalations file once the decision line is complete. The next reader or writer that recovers removes it, keeps the removed bytes in `<file>.torn-<sha256>` in the log directory, and rolls the pending append back (log) or forward (escalations). No approval, answer or receipt is added; no complete line and nothing the checkpoint committed is changed. There is no repair command.
+- **Still refused, with no file changed:** a torn line with no pending append, torn bytes that are not a prefix of the pending line, a complete line that differs from the pending one, a damaged or missing checkpoint, a history that does not verify, both files torn. These need manual repair.
+- **Read-only stays read-only:** `decision_log.verify`, `kit-kpi --log-dir` and `kit-trace decision` repair nothing.
+- **Backlog corrected against the code:** AUT-15 and AUT-65 (the tier-L runner exists and is disabled, not "not started") and AUT-86 (what is left is the unrecorded `human_gate` wait time).
+- **Tests:** `tests/test_torn_recovery.py`, written first; before the change the recoverable torn states ended in `gate_error`. One existing test in `tests/test_b5_park_answer.py` expected the refusal and was deliberately changed: it is now `test_a_torn_pending_append_is_recovered`.
+
 ## 0.25.39
 Autonomy layer: read-only reporting over the records the layer already writes (plan step B8). **No change to what the gate, the log or the goal loop record or decide.**
 - **`kit-kpi --log-dir DIR --checkpoint-dir DIR [--json]`** computes the metrics of docs/autonomy/KPI.md from every goal's decision log. It exits 1 on overreach or on a goal that does not verify (its records still count; the metrics are marked UNVERIFIED), 2 on bad input (extra arguments and a `--checkpoint-dir` that is not a readable directory included). A goal whose checkpoint cannot be read is named on stderr. A metric with no source prints `UNAVAILABLE` with the reason.

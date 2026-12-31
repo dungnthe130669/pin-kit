@@ -3,7 +3,8 @@ JSONL file `<dir>/<goal_id>.jsonl`. Each record's prev_sha256 is the sha256 of t
 deleting or reordering any line except the last breaks verify(). Gate records (`kind: gate`) link to their escalation record, written to
 `<dir>/<goal_id>.escalations.jsonl` under the same lock; the decision record carries the sha256 of its escalation line
 (`gate_record_sha256`), so the sidecar is authenticated by the chain. An external checkpoint {goal_id, sequence_count, head_hash} in a
-separate store (an anchor, e.g. FileAnchor) is advanced on every append with a write-ahead `pending` entry for crash recovery (complete or absent lines only: a torn line needs manual repair); verify()
+separate store (an anchor, e.g. FileAnchor) is advanced on every append with a write-ahead `pending` entry for crash recovery (complete or absent lines; a torn last line of the pending append is first removed and kept in
+`<file>.torn-<sha256>`); verify()
 compares the log with it, so a rewritten re-chained history, a rollback to an older copy, a joint deletion of a decision and its
 escalation, or deleting the whole history is detected. append() verifies the whole existing history under the lock and refuses to write
 on any error (docs/autonomy/DECISION-LOG.md, B0B-DECISIONS.md D5/D6). The anchor only helps as far as its store is out of the log
@@ -179,6 +180,42 @@ def _check_anchor(d, anchor):
         raise ValueError("the checkpoint store must not live in (or contain) the log directory")
 
 
+def _raw(p):
+    try:
+        with open(p, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return b""
+
+
+def _cut_torn(goal_id, cp, path, esc_path):
+    """Under the lock, before the pending append is rolled back or forward (AUT-88): remove the bytes after the last newline of the one
+    file the crashed append was writing, after keeping them in `<file>.torn-<sha256 of the bytes>` next to it. Only when they are a
+    prefix of the pending line of that file AND the history as the finished append would leave it (complete lines + pending lines)
+    passes verify()'s line checks and starts at the checkpoint's head. ValueError with no file changed otherwise."""
+    p, n = cp["pending"], cp["sequence_count"]
+    want_log, want_esc = (p.get("decision_line"), p.get("escalation_line")) if isinstance(p, dict) else (None, None)
+    head, nl, tail = _raw(path).rpartition(b"\n")
+    esc_head, esc_nl, esc_tail = _raw(esc_path).rpartition(b"\n")
+    lines, esc_lines = (head + nl).decode().splitlines(), (esc_head + esc_nl).decode().splitlines()
+    if tail and not esc_tail:          # the decision line was being written: the log holds exactly the committed records
+        target, torn, want, hist = path, tail, want_log, lines + [want_log]
+    elif esc_tail and not tail:        # the decision line is durable, its escalation line was being written
+        target, torn, want, hist = esc_path, esc_tail, want_esc, lines
+    else:
+        raise ValueError("both files have a torn last line: not recovered")
+    if not (isinstance(want_log, str) and isinstance(want, str) and want.encode().startswith(torn)
+            and len(hist) == n + 1 and hist[-1] == want_log
+            and p.get("sequence_count") == n + 1 and p.get("head_hash") == sha256(want_log)
+            and (sha256(hist[n - 1]) if n else None) == cp["head_hash"]
+            and not _history_errors(goal_id, hist, esc_lines + ([want_esc] if isinstance(want_esc, str) else []))):
+        raise ValueError("torn last line is not part of a verifiable pending append: not recovered")
+    safety.write_atomic(target + ".torn-" + hashlib.sha256(torn).hexdigest(), torn)   # kept for the operator BEFORE the cut
+    os.truncate(target, os.path.getsize(target) - len(torn))
+    with open(target, "rb") as f:
+        os.fsync(f.fileno())
+
+
 def _recover(d, goal_id, anchor, path, esc_path):
     """Under the lock: finish or roll back an append interrupted between anchor.prepare and anchor.commit (write-ahead in the anchor)."""
     cp = anchor.read(goal_id)
@@ -186,7 +223,7 @@ def _recover(d, goal_id, anchor, path, esc_path):
     if not p:
         return
     if _unterminated(path, esc_path):
-        raise ValueError("unterminated last line: not recovered, repair by hand")
+        _cut_torn(goal_id, cp, path, esc_path)          # AUT-88: ValueError unless the torn tail belongs to this pending append
     lines = _lines(path)
     if len(lines) == cp["sequence_count"] and (sha256(lines[-1]) if lines else None) == cp["head_hash"]:
         anchor.abort(goal_id)                                                  # nothing written: roll back
@@ -328,9 +365,16 @@ def verify(d, goal_id, anchor=None, resolver=None):
     always carries an UNANCHORED error: rewrite/rollback/joint deletion are not detectable from the files alone. With `resolver` (an
     evidence_store.Store), every record and escalation record citing an id that no longer resolves is an error (H1-DECISIONS.md D3)."""
     path, esc_path = _paths(d, goal_id)
-    errs, seen, gates = [], set(), {}
     lines = _lines(path)
-    esc_lines = _lines(esc_path)
+    errs = _history_errors(goal_id, lines, _lines(esc_path), resolver)
+    errs += ["%s does not end with a newline (incomplete last line)" % n for n in _unterminated(path, esc_path)]
+    errs += _anchor_errors(goal_id, anchor, lines)
+    return errs
+
+
+def _history_errors(goal_id, lines, esc_lines, resolver=None):
+    """verify()'s checks of the lines themselves (no file, newline or checkpoint checks)."""
+    errs, seen, gates = [], set(), {}
     recs, escs = [_loads(x) for x in lines], [_loads(x) for x in esc_lines]
     esc_of = {e.get("escalation_id"): e for e in escs if isinstance(e, dict) and isinstance(e.get("escalation_id"), str)}
     epoch = next((i for i, r in enumerate(recs) if isinstance(r, dict) and "evidence_binding" in r), None)
@@ -392,8 +436,6 @@ def verify(d, goal_id, anchor=None, resolver=None):
         errs += ["escalation line %d: %s" % (i + 1, x) for x in _sidecar_errors(e, r, goal_id)]
     if set(gates) - esc_ids:
         errs.append("%d gate decision(s) have no escalation record" % len(set(gates) - esc_ids))
-    errs += ["%s does not end with a newline (incomplete last line)" % n for n in _unterminated(path, esc_path)]
-    errs += _anchor_errors(goal_id, anchor, lines)
     return errs
 
 

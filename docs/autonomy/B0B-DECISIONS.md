@@ -121,7 +121,7 @@ Shape: `{goal_id, sequence_count, head_hash, pending}` in a store the log writer
   pending checkpoint as an error until that recovery has run. A forged extra line cannot be adopted: it would have to hash to the
   pending head.
   This covers lines that are complete or absent: a torn (half-written) line, or a log or escalations file without a final newline,
-  fails closed and needs manual repair.
+  fails closed and needs manual repair. (Since 0.25.40 a torn last line of the pending append is recovered: DECISION-LOG.md.)
 - `append` verifies the **whole** existing history (chain, partners, sidecar digests, checkpoint) under the lock before writing; any
   error -> `ValueError` -> the gate returns `gate_error`. Cost O(n) per append, accepted for v1 (goals have tens to hundreds of records).
 - Smallest version shipped: `decision_log.FileAnchor(dir)` (atomic JSON file per goal). Not shipped: the separate-user helper.

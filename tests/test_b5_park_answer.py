@@ -314,7 +314,8 @@ class Interrupted(Base):
 
 class NoFinalNewline(Base):
     """A record is a whole line. A non-empty log or escalations file whose last byte is not a newline fails verification: nothing is
-    approved and nothing is appended (the next line would be glued onto the last one)."""
+    approved and nothing is appended (the next line would be glued onto the last one). A torn tail of a PENDING append is removed by
+    recovery first (AUT-88, tests/test_torn_recovery.py)."""
     FILES = ("g-001.jsonl", "g-001.escalations.jsonl")
 
     def files(self, box):
@@ -354,8 +355,8 @@ class NoFinalNewline(Base):
                     self.ans(esc, "approve", box=box)
                 self.assertEqual(self.files(box), before)
 
-    def test_recovery_of_a_pending_append_never_writes_after_an_unterminated_line(self):
-        """Interrupted append whose last written line lost its newline: recovery neither appends the missing partner nor commits."""
+    def test_a_torn_pending_append_is_recovered(self):
+        """Interrupted append whose last written line lost its end: it fails verification until the next call recovers it."""
         real = dl._append_line
         for name, cut in ((self.FILES[0], 1), (self.FILES[1], 1), (self.FILES[1], 20)):
             with self.subTest(name=name, cut=cut):
@@ -371,8 +372,10 @@ class NoFinalNewline(Base):
                     self.assertEqual(self.g(W, box=box)[0]["reason_code"], "gate_error")
                 finally:
                     dl._append_line = real
-                self.assert_refused(box)
-                self.assertIsNotNone(box.anchor.read("g-001")["pending"])
+                self.assertNotEqual(box.verify(), [])
+                self.assertNotEqual(self.g(W, box=box)[0]["reason_code"], "gate_error")
+                self.assertEqual(box.verify(), [])
+                self.assertIsNone(box.anchor.read("g-001")["pending"])
 
 
 class ReusableRead(Base):

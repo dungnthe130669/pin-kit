@@ -35,8 +35,15 @@ directory (`FileAnchor(dir)`: `<dir>/<goal_id>.checkpoint.json`, atomic writes; 
 Interval: every append. Write-ahead: `prepare` stores the pending decision + escalation lines, then the log lines are written, then
 `commit`. Recovery on the next append: nothing written -> roll back; decision line written -> write a missing escalation line and
 commit (the recovered decision was never returned to its caller, which got `gate_error`; the log records decisions, not executions).
-Recovery covers lines that are complete or absent. A torn (half-written) line, or a non-empty log or escalations file that does not
-end with a newline, is not recovered or appended to: `verify` errors, the gate returns `gate_error`, and it needs manual repair.
+Since 0.25.40 recovery also handles a torn (half-written) last line of the pending append. The next reader or writer that recovers
+removes it only when all of this holds: exactly one of the two files ends without a newline; the bytes after its last newline are a
+prefix of the pending line of that file (the decision line in the log, or the escalation line in the escalations file once the
+decision line is complete); and the history as the finished append would leave it passes `verify`'s line checks and starts at the
+checkpoint's head. The removed bytes are first kept in `<file>.torn-<sha256 of those bytes>` in the log directory; then the append is
+rolled back (torn log line) or rolled forward (torn escalation line). Anything else is left unchanged (no pending append, bytes that
+are not a prefix of the pending line, a complete line that differs from it, a damaged or missing checkpoint, a broken chain, both
+files torn): `verify` errors, the gate returns `gate_error`, and it needs manual repair. `verify`, `kit-kpi` and `kit-trace` never
+repair. A crash during the recovery leaves a state that the next run recovers.
 Monotonic: `prepare` refuses unless the stored (count, head) is the expected one, `commit` moves by exactly one record.
 
 ## Verification (`core/decision_log.verify`)
