@@ -188,53 +188,74 @@ def _raw(p):
         return b""
 
 
-def _cut_torn(goal_id, cp, path, esc_path):
-    """Under the lock, before the pending append is rolled back or forward (AUT-88): remove the bytes after the last newline of the one
-    file the crashed append was writing, after keeping them in `<file>.torn-<sha256 of the bytes>` next to it. Only when they are a
-    prefix of the pending line of that file AND the history as the finished append would leave it (complete lines + pending lines)
-    passes verify()'s line checks and starts at the checkpoint's head. ValueError with no file changed otherwise."""
-    p, n = cp["pending"], cp["sequence_count"]
-    want_log, want_esc = (p.get("decision_line"), p.get("escalation_line")) if isinstance(p, dict) else (None, None)
-    head, nl, tail = _raw(path).rpartition(b"\n")
-    esc_head, esc_nl, esc_tail = _raw(esc_path).rpartition(b"\n")
-    lines, esc_lines = (head + nl).decode().splitlines(), (esc_head + esc_nl).decode().splitlines()
-    if tail and not esc_tail:          # the decision line was being written: the log holds exactly the committed records
-        target, torn, want, hist = path, tail, want_log, lines + [want_log]
-    elif esc_tail and not tail:        # the decision line is durable, its escalation line was being written
-        target, torn, want, hist = esc_path, esc_tail, want_esc, lines
-    else:
-        raise ValueError("both files have a torn last line: not recovered")
-    if not (isinstance(want_log, str) and isinstance(want, str) and want.encode().startswith(torn)
-            and len(hist) == n + 1 and hist[-1] == want_log
-            and p.get("sequence_count") == n + 1 and p.get("head_hash") == sha256(want_log)
-            and (sha256(hist[n - 1]) if n else None) == cp["head_hash"]
-            and not _history_errors(goal_id, hist, esc_lines + ([want_esc] if isinstance(want_esc, str) else []))):
-        raise ValueError("torn last line is not part of a verifiable pending append: not recovered")
+def _check_pending(p, n):
+    """The pending entry is shaped as append() prepares it after `n` committed records: exactly these keys and types (a missing key is
+    not an explicit null), the head hash of its decision line, and an escalation line exactly when that line names one by digest."""
+    def line(x):
+        return isinstance(x, str) and x.splitlines() == [x]
+    if not (type(n) is int and n >= 0 and isinstance(p, dict)
+            and set(p) == {"sequence_count", "head_hash", "decision_line", "escalation_line"}
+            and type(p["sequence_count"]) is int and p["sequence_count"] == n + 1
+            and line(p["decision_line"]) and p["head_hash"] == sha256(p["decision_line"])
+            and (p["escalation_line"] is None or line(p["escalation_line"]))):
+        raise ValueError("checkpoint pending entry is damaged: not recovered")
+    rec, el = _loads(p["decision_line"]), p["escalation_line"]
+    if not (isinstance(rec, dict) and rec.get("gate_record_sha256") == (None if el is None else sha256(el))):
+        raise ValueError("checkpoint pending entry is damaged: not recovered")
+
+
+def _complete_and_tail(p):
+    head, nl, tail = _raw(p).rpartition(b"\n")
+    return (head + nl).decode().splitlines(), tail
+
+
+def _cut(target, torn):
+    """Remove the torn bytes at the end of `target`, after keeping them in `<file>.torn-<sha256 of the bytes>` next to it (AUT-88)."""
     safety.write_atomic(target + ".torn-" + hashlib.sha256(torn).hexdigest(), torn)   # kept for the operator BEFORE the cut
     os.truncate(target, os.path.getsize(target) - len(torn))
     with open(target, "rb") as f:
         os.fsync(f.fileno())
 
 
-def _recover(d, goal_id, anchor, path, esc_path):
-    """Under the lock: finish or roll back an append interrupted between anchor.prepare and anchor.commit (write-ahead in the anchor)."""
+def _recover(goal_id, anchor, path, esc_path, resolver):
+    """Under the lock: finish or roll back an append interrupted between anchor.prepare and anchor.commit (write-ahead in the anchor).
+    Every check comes before the first change: ValueError with no file changed unless the pending entry is well formed, the complete
+    lines are the committed ones (roll back) or those plus the pending decision line (roll forward), and the history recovery would
+    leave passes verify()'s line checks, evidence bindings included. A torn last line is removed only when it is a prefix of the line
+    the append was writing and, for the decision log, the history as the finished append would leave it passes the same checks."""
     cp = anchor.read(goal_id)
     p = cp["pending"]
-    if not p:
+    if p is None:
         return
-    if _unterminated(path, esc_path):
-        _cut_torn(goal_id, cp, path, esc_path)          # AUT-88: ValueError unless the torn tail belongs to this pending append
-    lines = _lines(path)
-    if len(lines) == cp["sequence_count"] and (sha256(lines[-1]) if lines else None) == cp["head_hash"]:
+    n = cp["sequence_count"]
+    _check_pending(p, n)
+    (lines, tail), (esc_lines, esc_tail) = _complete_and_tail(path), _complete_and_tail(esc_path)
+    want, el = p["decision_line"], p["escalation_line"]
+    forward = len(lines) == n + 1 and lines[-1] == want
+    if not ((forward or len(lines) == n) and (sha256(lines[n - 1]) if n else None) == cp["head_hash"]):
+        raise ValueError("log does not match the pending checkpoint")
+    finished_esc = esc_lines + ([el] if el is not None and el not in esc_lines else [])
+
+    def verifies(hist, escs):
+        return not _history_errors(goal_id, hist, escs, resolver)
+    if tail and esc_tail:
+        raise ValueError("both files have a torn last line: not recovered")
+    if tail:           # the decision line was being written: the log holds exactly the committed records
+        ok = not forward and want.encode().startswith(tail) and el not in esc_lines and verifies(lines + [want], finished_esc)
+    elif esc_tail:     # the decision line is durable, its escalation line was being written
+        ok = forward and el is not None and el not in esc_lines and el.encode().startswith(esc_tail)
+    else:
+        ok = True
+    if not (ok and verifies(lines, finished_esc if forward else esc_lines)):
+        raise ValueError("the pending append cannot be recovered to a history that verifies: not recovered")
+    if tail or esc_tail:
+        _cut(path if tail else esc_path, tail or esc_tail)
+    if not forward:
         anchor.abort(goal_id)                                                  # nothing written: roll back
         return
-    if len(lines) == p["sequence_count"] and sha256(lines[-1]) == p["head_hash"] and lines[-1] == p["decision_line"]:
-        el = p["escalation_line"]
-        if el is not None and el not in _lines(esc_path):
-            _append_line(esc_path, el)                                         # decision durable, sidecar missing: roll forward
-        anchor.commit(goal_id, p["sequence_count"], p["head_hash"])
-        return
-    raise ValueError("log does not match the pending checkpoint")
+    if el is not None and el not in esc_lines:
+        _append_line(esc_path, el)                                             # decision durable, sidecar missing: roll forward
+    anchor.commit(goal_id, p["sequence_count"], p["head_hash"])
 
 
 def _check_resolver(resolver):
@@ -261,11 +282,13 @@ def lock(d, goal_id):
         yield
 
 
-def recover(d, goal_id, anchor):
-    """Finish or roll back an interrupted append, as append() does first. Call ONLY under lock()."""
+def recover(d, goal_id, anchor, resolver):
+    """Finish or roll back an interrupted append, as append() does first. `resolver` as for append(): recovery changes nothing when
+    the history it would leave cites evidence that does not resolve. Call ONLY under lock()."""
     path, esc_path = _paths(d, goal_id)
     _check_anchor(d, anchor)
-    _recover(d, goal_id, anchor, path, esc_path)
+    _check_resolver(resolver)
+    _recover(goal_id, anchor, path, esc_path, resolver)
 
 
 def append(d, goal_id, build, anchor, resolver=None):
@@ -279,7 +302,7 @@ def append(d, goal_id, build, anchor, resolver=None):
     _check_resolver(resolver)
     safety.makedirs_durable(d)
     with lock(d, goal_id):
-        _recover(d, goal_id, anchor, path, esc_path)
+        _recover(goal_id, anchor, path, esc_path, resolver)
         errs = verify(d, goal_id, anchor=anchor, resolver=resolver)
         if errs:
             raise ValueError("decision log history does not verify (%d error(s)): refusing to append" % len(errs))

@@ -104,7 +104,7 @@ class _Run:
                 or autonomy_gate.state_errors(self.log_dir, self.anchor, self.goal_id, uid):
             raise ValueError("log or store not usable")
         with decision_log.lock(self.log_dir, self.goal_id):
-            decision_log.recover(self.log_dir, self.goal_id, self.anchor)
+            decision_log.recover(self.log_dir, self.goal_id, self.anchor, self.store)
             if decision_log.verify(self.log_dir, self.goal_id, anchor=self.anchor, resolver=self.store):
                 raise ValueError("log does not verify")
 

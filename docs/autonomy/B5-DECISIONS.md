@@ -66,8 +66,8 @@ escalation line; a non-empty log or escalations file that does not end with a ne
 anchor); an answer or receipt that does not fit the state at its position; state files the agent could replace.
 
 An append cut off by a crash is finished or dropped by the next reader or writer (B0B-DECISIONS.md D6) when each of its lines is
-complete or absent. Since 0.25.40 a torn (half-written) last line of the pending append is recovered too; other torn states stay
-`gate_error` (DECISION-LOG.md, Storage).
+complete or absent. Since 0.25.40 a torn (half-written) last line of the pending append is recovered too; other torn states, and any recovery that
+would leave a history that does not verify, stay `gate_error` with nothing changed (DECISION-LOG.md, Storage).
 A recovered record counts, so an approval consumed by a call that only got `gate_error` is spent: it is asked again only as a new
 question (a reusable read, D3, is honoured again).
 

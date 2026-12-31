@@ -230,6 +230,154 @@ class Refused(Torn):
         self.assert_refused(box)
 
 
+def nothing(n):
+    return n + 1          # as a cut: not one byte of the line reached the disk
+
+
+class Preflight(Torn):
+    """Recovery changes a file or the checkpoint only when the pending entry is well formed and the state it would leave verifies."""
+
+    def torn_nothing(self, box):
+        return self.torn_answer(box, nothing)
+
+    def uncommitted(self, box):
+        """Every line of a gate append is durable; the crash is just before the commit."""
+        self.park(W2, box=box)
+        with mock.patch.object(box.anchor, "commit", side_effect=OSError):
+            self.g(W, box=box)
+
+    def no_sidecar(self, box):
+        """The decision line of a gate append is durable; nothing of its escalation line is."""
+        self.park(W2, box=box)
+        self.torn(lambda: self.g(W, box=box), ESC, nothing)
+
+    PATHS = ("torn_answer", "torn_escalation", "torn_nothing", "uncommitted", "no_sidecar")
+
+    def made(self, name):
+        box = self.new_box()
+        getattr(self, name)(box)
+        self.assertIsNotNone(self.pending(box))
+        return box
+
+    def set_pending(self, box, change):
+        p = os.path.join(box.cp, "g-001.checkpoint.json")
+        with open(p) as f:
+            cp = json.load(f)
+        cp["pending"] = change(cp["pending"])
+        with open(p, "w") as f:
+            json.dump(cp, f)
+
+    def assert_unchanged(self, box):
+        """Through the reader only: a gate() call could put a removed evidence blob back."""
+        snap = snapshot(box.log, box.cp, box.ev)
+        with self.assertRaises((ValueError, OSError)):
+            self.state(box)
+        self.assertEqual(snapshot(box.log, box.cp, box.ev), snap)
+
+    def test_every_path_recovers_when_nothing_is_damaged(self):
+        for path in self.PATHS:
+            with self.subTest(path=path):
+                box = self.made(path)
+                self.state(box)
+                self.assertEqual(box.verify(), [])
+                self.assertIsNone(self.pending(box))
+
+    def test_a_damaged_pending_entry_is_refused(self):
+        def without(k):
+            return lambda p: {a: b for a, b in p.items() if a != k}
+
+        def with_(k, v):
+            return lambda p: dict(p, **{k: v})
+
+        keys = ("sequence_count", "head_hash", "decision_line", "escalation_line")
+        damages = [("missing " + k, without(k)) for k in keys] + [("extra key", with_("note", None))]
+        damages += [("%s=%r" % (k, v), with_(k, v)) for k, v in (
+            ("sequence_count", "2"), ("sequence_count", True), ("sequence_count", 2.0), ("sequence_count", 9),
+            ("head_hash", None), ("head_hash", "0" * 64), ("decision_line", None), ("decision_line", ["x"]),
+            ("escalation_line", 5), ("escalation_line", ["x"]), ("escalation_line", ""), ("escalation_line", "{}"))]
+        damages += [("pending=%r" % (v,), lambda p, v=v: v) for v in ({}, [], False, 0, "", "x", [1])]
+        for path in self.PATHS:
+            for name, damage in damages:
+                with self.subTest(path=path, damage=name):
+                    box = self.made(path)
+                    self.set_pending(box, damage)
+                    self.assert_refused(box)
+
+    def assert_refused(self, box):
+        snap = snapshot(box.log, box.cp)
+        self.assert_unchanged(box)
+        self.assertEqual(self.g(W, box=box)[0]["reason_code"], "gate_error")
+        self.assertEqual(snapshot(box.log, box.cp), snap)
+        self.assertEqual(self.kept(box), [])
+
+    def test_a_gate_record_pending_with_a_null_escalation_line(self):
+        for path in ("torn_escalation", "uncommitted", "no_sidecar"):
+            with self.subTest(path=path):
+                box = self.made(path)
+                self.set_pending(box, lambda p: dict(p, escalation_line=None))
+                self.assert_refused(box)
+
+    def test_evidence_cited_by_the_committed_history_is_gone(self):
+        for path in self.PATHS:
+            with self.subTest(path=path):
+                box = self.made(path)
+                first = json.loads(self.raw(box, LOG).split(b"\n")[0])
+                os.unlink(os.path.join(box.ev, "objects", first["evidence_binding"]["content_sha256"][0]))
+                self.assert_unchanged(box)
+                self.assertEqual(self.kept(box), [])
+
+    def test_a_complete_but_altered_escalation_line(self):
+        for path in ("torn_escalation", "uncommitted"):
+            with self.subTest(path=path):
+                box = self.made(path)
+                want = self.pending(box)["escalation_line"]
+                head = self.raw(box, ESC).rpartition(b"\n")[0].split(b"\n")
+                head = head[:1]                       # the committed line; what follows is replaced
+                self.write(box, ESC, b"\n".join(head + [want.encode(), b""]))
+                self.edit_line(box, ESC, 1)
+                self.assert_refused(box)
+
+    def test_an_extra_complete_escalation_line(self):
+        for path in ("torn_answer", "torn_nothing", "uncommitted", "no_sidecar"):
+            for name, extra in (("copy of a committed one", lambda box: self.raw(box, ESC).split(b"\n")[0] + b"\n"),
+                                ("not json", lambda box: b"x\n")):
+                with self.subTest(path=path, extra=name):
+                    box = self.made(path)
+                    self.write(box, ESC, self.raw(box, ESC) + extra(box))
+                    self.assert_refused(box)
+
+    def test_the_pending_escalation_line_without_its_decision_line(self):
+        box = self.new_box()
+        self.park(W2, box=box)
+        self.torn(lambda: self.g(W, box=box), LOG, nothing)
+        self.write(box, ESC, self.raw(box, ESC) + self.pending(box)["escalation_line"].encode() + b"\n")
+        self.assert_refused(box)
+
+    def test_an_extra_complete_log_line(self):
+        for path in self.PATHS:
+            with self.subTest(path=path):
+                box = self.made(path)
+                rows = self.raw(box, LOG).split(b"\n")[:-1]        # complete lines; a torn tail is dropped
+                extra = self.pending(box)["decision_line"].encode() if path in ("torn_answer", "torn_nothing") else b"x"
+                self.write(box, LOG, b"\n".join(rows + [extra, b"x", b""]))
+                self.assert_refused(box)
+
+    def test_an_edited_committed_line(self):
+        for name in (LOG, ESC):
+            for path in self.PATHS:
+                with self.subTest(file=name, path=path):
+                    box = self.made(path)
+                    self.edit_line(box, name, 0)
+                    self.assert_refused(box)
+
+    def test_a_missing_committed_escalation_line(self):
+        for path in self.PATHS:
+            with self.subTest(path=path):
+                box = self.made(path)
+                self.write(box, ESC, b"".join(x + b"\n" for x in self.raw(box, ESC).split(b"\n")[1:-1]))
+                self.assert_refused(box)
+
+
 class CrashDuringRecovery(Torn):
     def test_a_second_run_recovers_after_a_crash_at_every_step(self):
         real = dl._append_line

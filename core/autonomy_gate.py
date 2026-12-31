@@ -317,7 +317,7 @@ def load_state(goal_id, *, log_dir, anchor, evidence):
     """The persisted gate state {(goal_id, fingerprint): entry}. Raises ValueError (or OSError) when it cannot be trusted or read."""
     safety.makedirs_durable(log_dir)
     with decision_log.lock(log_dir, goal_id):
-        decision_log.recover(log_dir, goal_id, anchor)        # a crash-cut append (a torn last line of it too) is finished or dropped
+        decision_log.recover(log_dir, goal_id, anchor, evidence)  # a crash-cut append (a torn last line of it too) is finished or dropped
         return _verified_state(log_dir, goal_id, anchor, evidence)
 
 
