@@ -6,9 +6,10 @@
 Autonomy layer: a PreToolUse hook that puts the gate in front of the tool calls of one run on one approved plan step (second part of plan step B7). **New module; no gate change; no registry change (`policy_revision` unchanged).**
 - **Usable only under another uid than the client.** A hook started by the client shares its uid; with a true `--agent-uid` the gate then blocks every call. The kit provides no uid switch and has tested none, and a false `--agent-uid` gives no protection.
 - **`adapters/claude_code_gate_hook.py`**: the operator names the step record, its approved digest, the log, checkpoint and evidence locations and the work directory on the command line. Every call goes through `autonomy_roles.gate_step` with persisted state. An allowed call is not blocked and gets no permission of its own; anything else is exit 2 with decision codes and, for a parked call, the question id.
-- **A parked call** is recorded once and, after the exact answer, allowed once. **A partially admitted search** is blocked. Hook processes take turns, so a second identical call cannot make an approved one fail.
+- **A parked call** is recorded once and, after the exact answer, allowed once (exception, the gate's B0G #1 a) rule: a read-only call with only the `credentials` stop-list capability is allowed again while the bytes are identical). **A partially admitted search** is blocked. Hook processes take turns, so a second identical call cannot make an approved one fail.
 - **Fail closed:** bad command line or input, unreadable step, operator paths inside the work directory, and any exception block the call. No file content, path or tool input is printed.
-- **Not enforced:** same-uid rewrite, hooks switched off by settings or flags, not verified with a live client, not wired into `kit-run`; `kit-gated-run` refuses the hook's `--workdir` argument (docs/autonomy/B7-DECISIONS.md D12). AUT-11 stays open.
+- **Not enforced:** same-uid rewrite, hooks switched off by settings or flags, not verified with a live client, not wired into `kit-run` (docs/autonomy/B7-DECISIONS.md D12). AUT-11 stays open.
+- **Launcher:** `kit-gated-run` accepts the hook's command line: the argument right after an exact `--workdir` that resolves to the launch workdir itself is exempt from the in-workdir check. Every other argument is checked as before.
 - **Tests:** `tests/test_b7_gate_hook.py`, written first; before the change the module failed to import.
 
 ## 0.25.37

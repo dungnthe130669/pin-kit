@@ -36,15 +36,17 @@ nor has tested that. Never pass a false uid: it removes the protection. The prog
     PYTHON -I KIT/adapters/claude_code_gate_hook.py --goal-id ID --step STEP.json --digest HEX --log-dir DIR
       --checkpoint-dir DIR --evidence DIR --workdir WORKDIR --agent-uid AGENT_UID --agent-gids AGENT_GID[,...] [--agent-config DIR]
 
-All paths are absolute. The launcher itself refuses an absolute hook argument inside the work directory (`program_in_workdir`), so
-`--workdir` here conflicts with that check: the launcher cannot run this hook as it is (open in AUT-11).
+All paths are absolute. The launcher refuses an absolute hook argument inside the work directory (`program_in_workdir`) with one
+exception: the argument right after an exact `--workdir` that resolves to the launch workdir itself, which this command line needs.
+So the launcher accepts it (tested with the fake client). That does not change the uid condition above, `kit-run` does not use it
+(AUT-11), and no run with a live client has been made.
 
 ## How it starts a run
 
 1. **Before any process starts**, it refuses when: `CLAUDE_CODE_SIMPLE` (what `--bare` sets) or `CLAUDE_CODE_SAFE_MODE` (what
    `--safe-mode` sets) is set in its own environment; `CLAUDE_CODE_PLUGIN_DIRS` is set; the workdir holds (by real path)
    the CLI executable, the Python interpreter, the kit installation, the hook program, an absolute path among the hook's
-   arguments, the launcher's settings directory, or a `--plugin-dir`; a relative hook argument names an existing path
+   arguments (except the workdir itself right after `--workdir`), the launcher's settings directory, or a `--plugin-dir`; a relative hook argument names an existing path
    relative to the workdir; the CLI's config directory (`CLAUDE_CONFIG_DIR`, else `HOME`) lies inside the workdir or is
    not set; a `--model` or `--tools` value is empty, starts with `-` or holds a space or comma (the CLI reports these as
    usage errors, exit 2); a managed settings file under `/etc/claude-code/`

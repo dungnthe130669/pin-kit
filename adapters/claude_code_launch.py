@@ -384,7 +384,9 @@ def launch(prompt, workdir, model, hook_argv, tools=("Read",), plugin_dirs=(), m
         tmp = tempfile.mkdtemp(prefix="kit-gated-")
         named = [("the CLI executable", exe), ("the interpreter", python), ("the kit installation", kit),
                  ("the hook program", hook0), ("the launcher's settings directory", tmp)]
-        for a in hook[1:]:
+        for before, a in zip(hook, hook[1:]):
+            if before == "--workdir" and os.path.isabs(a) and _real(a) == wd:
+                continue                                    # names the workdir itself (the gate hook's option); nothing is run from it
             if os.path.isabs(a):
                 named.append(("a hook argument", a))
             elif os.path.lexists(os.path.join(wd, a)):

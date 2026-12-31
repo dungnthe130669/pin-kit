@@ -2,7 +2,7 @@
 approved plan step. The hook is run as a real subprocess, under the fail-closed wrapper the gated launcher uses, with a synthetic PreToolUse
 event on stdin. A test-only shim imports `_deploy` first (a checkout in a temp or home directory does not pass the deployment check, see
 tests/_deploy.py); two tests run the real entry file without it. No model, no network, no client session."""
-import json, os, re, subprocess, sys, tempfile, unittest
+import fcntl, io, json, os, re, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, KIT)
@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.join(KIT, "tests"))
 import _deploy  # noqa: E402,F401
 from test_b0b_review import Box, REG  # noqa: E402
 from core import autonomy_gate as gate, autonomy_roles as ar, hook_contract  # noqa: E402
-from adapters import claude_code_gate_hook as hook  # noqa: E402
+from adapters import claude_code_gate_hook as hook, claude_code_launch as L  # noqa: E402
 
 ENTRY = os.path.join(KIT, "adapters", "claude_code_gate_hook.py")
 WRAPPER = os.path.join(KIT, "adapters", "hook_failclosed.py")
@@ -18,6 +18,7 @@ ROLES = ar.load_roles(REG)
 GOAL = "g-001"
 T = "2026-01-01T00:00:00Z"
 UID = 65534                                            # synthetic agent identity, never the test runner's uid
+FAKE = os.path.join(KIT, "tests", "fixtures", "gated-launch", "fake_claude.py")
 SHIM = "import sys\nsys.path[:0] = [%r, %r]\nimport _deploy\nfrom adapters import claude_code_gate_hook as h\nsys.exit(h.main())\n"
 
 
@@ -119,6 +120,15 @@ class AllowAndPark(Base):
         self.blocked(self.run_hook(altered, WRITER), "blocked park")
         self.assertEqual(self.run_hook(ev, WRITER), (0, ""))
 
+    def test_approved_credential_read_is_allowed_again_while_the_bytes_are_the_same(self):
+        ev = self.event("Read", {"file_path": self.box.put(".env", "PASSWORD=synthetic-only\n")})
+        st = step("read-env", "researcher", ["read_workdir", "credentials"])
+        self.answer(qid_of(self.blocked(self.run_hook(ev, st), "blocked park")))
+        self.assertEqual(self.run_hook(ev, st), (0, ""))
+        self.assertEqual(self.run_hook(ev, st), (0, ""))
+        self.box.put(".env", "PASSWORD=synthetic-changed\n")
+        self.blocked(self.run_hook(ev, st), "blocked park")
+
     def test_rejected_question_denies(self):
         ev = self.event("Write", {"file_path": os.path.join(self.wd, "policy", "rules.json"), "content": "{}\n"})
         self.answer(qid_of(self.blocked(self.run_hook(ev, WRITER))), "reject")
@@ -148,7 +158,76 @@ class AllowAndPark(Base):
         self.blocked(self.run_hook(self.event("Grep", args)), "partial")
 
 
+class UnderTheLauncher(Base):
+    """The documented command line through the real launcher, with the fake client of test_gated_launch.py."""
+
+    def launch(self, hook_argv):
+        bin_dir = os.path.join(self.root, "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        claude = os.path.join(bin_dir, "claude")
+        shutil.copy(FAKE, claude)
+        os.chmod(claude, 0o755)
+        self.file(os.path.join("bin", "scenario.json"), json.dumps({"hook_event": json.loads(self.event())}))
+        out, err = io.BytesIO(), io.StringIO()
+        rc = L.launch(prompt="do it", workdir=self.wd, model="m-test", hook_argv=hook_argv, claude=claude,
+                      environ={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.root},
+                      managed_dir=os.path.join(self.root, "managed"), out=out, err=err, timeout=30)
+        log = os.path.join(bin_dir, "log.json")
+        ran = None
+        if os.path.exists(log):
+            with open(log) as f:
+                ran = json.load(f)["hook"]
+        return rc, err.getvalue(), ran
+
+    def refused(self, hook_argv):
+        rc, err, ran = self.launch(hook_argv)
+        self.assertEqual((rc, ran), (L.REFUSED, None), err)
+        self.assertIn("REFUSE [program_in_workdir]", err)
+
+    def command_line(self, workdir=None):
+        return [sys.executable, "-I", self.shim] + self.argv(workdir=workdir or self.wd)
+
+    def test_launcher_runs_the_documented_command_line(self):
+        os.symlink(self.wd, os.path.join(self.root, "wdlink"))
+        for wd in (self.wd, os.path.join(self.root, "wdlink")):
+            with self.subTest(wd=wd):
+                rc, err, ran = self.launch(self.command_line(wd))
+                self.assertEqual((rc, err), (0, ""))
+                self.assertEqual(ran["rc"], 0)
+
+    def test_only_the_workdir_itself_right_after_the_workdir_option(self):
+        good = self.command_line()
+        i = good.index("--workdir") + 1
+        for name, argv in (("under it", good[:i] + [os.path.join(self.wd, "sub")] + good[i + 1:]),
+                           ("other option", good[:i - 1] + ["--evidence"] + good[i:]),
+                           ("attached spelling before", good[:i - 1] + ["--workdir=x"] + good[i:]),
+                           ("second value", good + [self.wd]),
+                           ("as the program", [self.wd] + good[1:])):
+            with self.subTest(name=name):
+                if name == "as the program":
+                    rc, err, ran = self.launch(argv)
+                    self.assertEqual((rc, ran), (L.REFUSED, None), err)     # a directory is not a program
+                else:
+                    self.refused(argv)
+
+    def test_workdir_option_value_as_the_hook_program_stays_refused(self):
+        prog = self.box.put("prog.sh", "#!/bin/sh\nexit 0\n")
+        os.chmod(prog, 0o755)
+        self.refused([prog, "--workdir", self.wd])
+
+
 class FailClosed(Base):
+    def test_hook_that_cannot_finish_is_blocked_by_the_wrapper_timeout(self):
+        fd = os.open(self.ev, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)                  # the hook waits for this lock and never gets it
+        argv = self.command(self.argv())
+        argv[argv.index("--timeout") + 1] = "1"
+        p = subprocess.run(argv, input=self.event(), capture_output=True, timeout=60, cwd="/",
+                           env={"PATH": os.environ.get("PATH", "")})
+        self.assertEqual((p.returncode, p.stdout), (2, b""), p.stderr)
+        self.assertIn(b"timed out", p.stderr)
+
     def test_malformed_input(self):
         for data in (b"", b"not json", b"\xff\xfe", b"[]", self.event(tool_input=None, args={}).replace(b'"tool_input": {}, ', b""),
                      self.event(tool_input="text"), self.event(hook_event_name="PostToolUse"), self.event(cwd=None)):

@@ -3,7 +3,7 @@
 step (AUT-11, docs/autonomy/B7-DECISIONS.md part 2). It reads one hook event on stdin and calls `autonomy_roles.gate_step` with the
 persisted gate state. It decides nothing itself.
 
-READ THIS FIRST. The gate only works when it runs under a uid that is NOT the agent's (docs/DEPLOYMENT.md D2). A hook started by the
+READ THIS FIRST. The gate only works when it runs under a uid that is NOT the agent's (docs/autonomy/DEPLOYMENT.md D2). A hook started by the
 client runs under the client's uid, and `kit-gated-run` starts the client under the operator's own. With a true `--agent-uid` the gate
 then blocks every call (`gate_error`). The adapter is usable only if something runs it under another uid than the client; the kit
 neither provides such a switch nor has tested one. Stating a false `--agent-uid` gives NO protection: the agent can then rewrite the log,

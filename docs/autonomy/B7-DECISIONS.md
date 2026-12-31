@@ -97,7 +97,10 @@ or `blocked refused <code>` before the gate (`bad_args`, `bad_input`, `path_in_w
 ## D10. Parked calls
 The first such call records one question; the same call again reports the same id. A human answers with `autonomy_gate.answer`
 (AUT-85: there is no CLI). The same call is then allowed once, in this run or a later one, and the hook writes a receipt that says
-the call was allowed, not that it ran. If the receipt cannot be written the call is blocked.
+the call was allowed, not that it ran. If the receipt cannot be written the call is blocked; the approval is then spent and the
+call is asked again (the same if the hook is killed between the two). One exception to "once", which is the gate's rule (B0G #1 a):
+for a read-only call whose only stop-list capability is `credentials` and whose inputs are all bound by content hash, the approval
+is used again while the bytes are identical, and the hook allows each repeat and writes a new receipt.
 
 ## D11. Hooks take turns
 Each hook holds an exclusive `flock` on the evidence directory around the gate call and the receipt. Without it a second identical
@@ -111,6 +114,7 @@ serializes hook processes only, not other callers of the gate. A hook that waits
 - Not verified with a live client.
 - A client that fails to execute an allowed call has still used up the approval.
 - A crash of the interpreter or a hang becomes a block only under `hook_failclosed.py`; the hook has no timer of its own.
-- `kit-gated-run` cannot take this hook as it is: it refuses an absolute hook argument inside the work directory, and `--workdir`
-  names that directory (`program_in_workdir`).
+- `kit-gated-run` accepts the hook's command line: the value right after `--workdir` is exempt from its in-workdir check when it
+  resolves to the launch workdir itself. It does not give the hook another uid, so with a true `--agent-uid` every call of such a
+  run is still blocked.
 - No `kit-run` wiring, no bounded shell, no composition (B10), no change to what the gate decides.
