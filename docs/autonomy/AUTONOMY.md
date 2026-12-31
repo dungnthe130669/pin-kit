@@ -1,4 +1,4 @@
-# Autonomy model (spec; B0-B3 implemented as pure core modules, not yet wired into `kit-run`)
+# Autonomy model (spec; B0-B3 implemented as pure core modules, not yet wired into `kit-run`; the B7 goal loop runs on a mock agent only, B7-DECISIONS.md)
 
 Direction: an autonomous agent harness with minimal human input. **Documents and data are the anchor**: work is grounded in
 evidence, not in the model's recollection. If the needed documents or data are missing, the harness runs a registered role
