@@ -54,7 +54,7 @@ minor release. A passing conformance run against a mock profile is evidence of c
 | `kit-config` | `resolve check validate upgrade` | READY |
 | `kit-validate-record` | validate; `--upgrade FILE [--out F]` | READY |
 | `kit-validate-report` | validate | READY |
-| `kit-trace` | `--adapter`, `--mapping`, `--summary-only` | CANDIDATE |
+| `kit-trace` | `--adapter`, `--mapping`, `--summary-only`; `decision ID --dir` (read-only; exit 1 = chain not verified) | CANDIDATE |
 | `kit-cost` | exit 3 = unpriced, **usage unknown, or usage partial** (`usage_complete:false`: refused unless `--allow-partial`, which prints a lower bound flagged `partial`/`lower_bound`) | CANDIDATE (shape) |
 | `kit-audit`, `kit-gate`, `kit-init`, `kit-conformance` | audit verify/tail/head/rotate/compact; gate check/record/show; init scaffolds version-2 layers from an adapter's tier map | CANDIDATE |
 | `kit-hook-test`, `kit-hook-secret-scan`, `kit-hook-deny-tools` | hook contract v1 | CANDIDATE, UNVERIFIED live |

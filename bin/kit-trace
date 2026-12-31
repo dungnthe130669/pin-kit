@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """kit-trace LOG.jsonl [--adapter NAME] [--mapping FILE] [--out FILE] [--summary-only]   neutral trace (no text/args stored).
   --adapter: claude-code (default) | codex | gemini-cli | aider | generic-jsonl (needs --mapping FILE)
-kit-trace --dir DIR --out OUTDIR [--adapter ...]   trace every *.jsonl in DIR into OUTDIR/<stem>.json"""
+kit-trace --dir DIR --out OUTDIR [--adapter ...]   trace every *.jsonl in DIR into OUTDIR/<stem>.json
+kit-trace decision DECISION_ID --dir DIR [--checkpoint-dir DIR] [--json]   one decision with its step trail (DECISION-LOG.md); read-only
+  exit 0: verified; 1: printed but UNVERIFIED (always so without --checkpoint-dir); 2: usage, not found or unreadable input
+  This form is meant when the first argument is decision, --dir is given and --out is not. To trace a log file named decision,
+  give it as ./decision or leave out --dir."""
 import sys as _sys
 if _sys.argv[1:2] in (["--help"], ["-h"]):
     print(__doc__)
@@ -16,7 +20,40 @@ def arg(a, f, d=None):
     return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
 
 
+def decision(a):
+    import errno, re
+    from core import autonomy_kpi
+    def fail(text):
+        print("kit-trace: " + text, file=sys.stderr); return 2
+    for f in ("--adapter", "--mapping", "--summary-only"):
+        if f in a:
+            return fail("usage error: kit-trace decision does not take " + f)
+    did = a[1] if len(a) > 1 and not a[1].startswith("--") else None
+    if did is None:
+        return fail("usage: kit-trace decision DECISION_ID --dir DIR [--checkpoint-dir DIR] [--json]")
+    if not re.match(r"^dec-[0-9a-f]{16}\Z", did):
+        return fail("bad decision id")
+    try:
+        rc, payload = autonomy_kpi.trace_decision(arg(a, "--dir"), did, arg(a, "--checkpoint-dir"))
+        if payload is None:
+            return fail("decision %s not found" % did)
+        print(json.dumps(payload, indent=1, sort_keys=True) if "--json" in a else autonomy_kpi.render_trace_text(payload))
+        return rc
+    except autonomy_kpi.Malformed as e:
+        return fail("%s: malformed %s line %d" % (e.goal_id, e.which, e.line_no))
+    except autonomy_kpi.Unreadable as e:
+        return fail("%s: unreadable (%s)" % (e.goal_id, e.code))
+    except OSError as e:
+        return fail("log directory unreadable (%s)" % errno.errorcode.get(e.errno, "EIO"))
+    except Exception as e:                           # noqa: BLE001 - a damaged record must not end in a traceback
+        return fail("internal error (%s)" % type(e).__name__)
+
+
 def main(a):
+    if a and a[0] == "decision" and "--dir" in a and "--out" not in a:
+        return decision(a)
+    if "--json" in a or "--checkpoint-dir" in a:
+        print("kit-trace: usage error: --json and --checkpoint-dir belong to kit-trace decision DECISION_ID --dir DIR", file=sys.stderr); return 2
     try:
         ad = adapters.get(arg(a, "--adapter", "claude-code"), mapping=arg(a, "--mapping"))
     except (KeyError, OSError, ValueError, TypeError) as ex:          # G04: unknown adapter / unreadable mapping = usage error

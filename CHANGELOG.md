@@ -2,6 +2,14 @@
 
 > `<private-sha>` / `<private-ci-run>` mark a commit / CI run of the project's private history (not reproducible here).
 
+## 0.25.39
+Autonomy layer: read-only reporting over the records the layer already writes (plan step B8). **No change to what the gate, the log or the goal loop record or decide.**
+- **`kit-kpi --log-dir DIR --checkpoint-dir DIR [--json]`** computes the metrics of docs/autonomy/KPI.md from every goal's decision log. It exits 1 on overreach or on a goal that does not verify (its records still count; the metrics are marked UNVERIFIED), 2 on bad input. A metric with no source prints `UNAVAILABLE` with the reason.
+- **`kit-trace decision DECISION_ID --dir DIR [--checkpoint-dir DIR] [--json]`** prints one decision, its step trail and linked escalations (docs/autonomy/DECISION-LOG.md). The older forms are unchanged; a log file named `decision` is traced as `./decision` or without `--dir`.
+- **Overreach is read from gate `allow` records only.** Not visible: a call with no gate record, an executor that ran after `deny` or `park`, the capabilities of other `allow` records, a consistent rewrite of log, sidecar and checkpoint, a second run under one execution id. Evidence ids are not resolved.
+- **Not computed:** the autonomy rate's Group A exclusion; the reviewer, verifier and direction metrics (AUT-25, AUT-28). The targets stay proposed.
+- **Tests:** `tests/test_b8_kpi_trace.py`, written first; before the change the new command forms were refused as unknown flags.
+
 ## 0.25.38
 Autonomy layer: a PreToolUse hook that puts the gate in front of the tool calls of one run on one approved plan step (second part of plan step B7). **New module; no gate change; no registry change (`policy_revision` unchanged).**
 - **Usable only under another uid than the client.** A hook started by the client shares its uid; with a true `--agent-uid` the gate then blocks every call. The kit provides no uid switch and has tested none, and a false `--agent-uid` gives no protection.

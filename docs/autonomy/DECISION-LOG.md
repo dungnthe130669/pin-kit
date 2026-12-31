@@ -63,17 +63,20 @@ decided_by: rule` decision record per call, with options
 `allow | deny | park` and `chosen` = the outcome. If the write fails the call is parked (`gate_error`): an unlogged decision never lets
 an action run.
 
-## `kit-trace decision <id>` (design + query spec; CLI wiring deferred)
+## `kit-trace decision <id>` (wired in 0.25.39)
 
-Backend: `core/decision_log.query(dir, decision_id)`; the CLI only formats it. Wiring is deferred because `bin/kit-trace` and
-`core/argv.SPECS` are owned by a concurrent change; it lands with B8.
+Backend: `core/decision_log.query(dir, decision_id)`; the CLI only formats it and writes nothing.
 
 ```
-kit-trace decision <decision_id> --dir DIR [--json]
+kit-trace decision <decision_id> --dir DIR [--checkpoint-dir DIR] [--json]
 ```
 
+- This form is meant when the first argument is `decision`, `--dir` is given and `--out` is not. Otherwise the older forms apply:
+  to trace a log file named `decision`, give it as `./decision` or leave out `--dir`.
+- `--checkpoint-dir` is where the external checkpoints are. Without it no chain can be verified, so the result is UNVERIFIED
+  (exit 1). Evidence ids are printed, not resolved.
 - Exit 0: found and the goal's chain verifies. Exit 1: found but `chain_errors` is non-empty (output still printed, marked
-  UNVERIFIED). Exit 2: usage error or id not found.
+  UNVERIFIED). Exit 2: usage error, id not found, or a malformed or unreadable log.
 - Output (JSON with `--json`):
   `{goal_id, decision, chain_errors: [...], step_trail: [records of the same step_id up to and including this one, log order],
   escalations: [escalation records the trail's gate decisions link to]}`

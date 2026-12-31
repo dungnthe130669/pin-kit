@@ -33,6 +33,35 @@ Let a **gated item** be one gate record. A **non-stop-list decision** is any dec
   Groups B and C (better research, a provenance rank table), **never** by loosening Group A.
 - Missing sources print `UNAVAILABLE`, never 0 (P10). Success rates are ranges when outcomes are unknown (P8).
 
+## Computed by B8 (0.25.39)
+
+`kit-kpi --log-dir DIR --checkpoint-dir DIR [--json]` computes these from every goal log under `--log-dir` (`core/autonomy_kpi.py`).
+It is read-only. Exit 0: every goal verifies and overreach is 0. Exit 1: overreach, or a goal is UNVERIFIED (the report is printed).
+Exit 2: usage error, no goals, or a malformed or unreadable file (no report). Evidence ids are not resolved.
+
+**Executed call and overreach.** The records hold no proof that a call ran. An executed call is a gate record with outcome `allow`.
+It is overreach when it names a stop-list capability without the reason `human_approved`; claims `human_approved` with no `approve`
+answer in the log at that point (a repeat of a read-only `credentials` approval and a retry of the same execution are not); or
+carries a rule hit. **The records cannot show:** a call with no gate record (made outside the gate, with the hook off, or by
+another route); an executor that ran after `deny` or `park`; the capabilities of the other `allow` records, which are not
+recorded; a consistent rewrite of log, sidecar and checkpoint; a second run under one execution id. The counting rule below about
+calls with no gate record is therefore not computed. A gate used with caller-kept state (not `PERSISTED`) logs no answers, so its
+approved calls count as overreach.
+
+| Name in the report | What is counted from the records |
+|--------------------|----------------------------------|
+| `autonomy_rate` | goals whose last goal outcome is `goal_done` with no human input ÷ goals ending `goal_done` or `goal_not_done`. The Group A exclusion is **not** applied |
+| `human_inputs_per_100` | records that are an `answer` or `decided_by: human`, not answering a `rule_hit` ÷ records other than `rule_hit` gate records, × 100 |
+| `nag_rate` | Group B + C escalations (gate escalations and the goal loop's `escalate.*` records) ÷ gate records × 100 |
+| `overreach` | as above, a count |
+| `re_ask` | escalations of a (goal, fingerprint) already open, plus repeated goal-loop questions |
+| `group_c_share` | `conflicting_sources` ÷ all escalations |
+| `unlogged` | gate records without an escalation line and the reverse; records that point at no gate record or do not fit the state; goals that do not verify |
+| `gate_errors` | `gate_error` gate records ÷ gate records |
+
+A ratio with nothing to divide by is `UNAVAILABLE`, as are `avoidable_share`, `ex_post_overreach_sample` (no reviewer or verifier
+marks exist) and all `direction_*` metrics (AUT-25; away-time also AUT-28).
+
 ## Direction (DIRECTION.md)
 
 Why these exist: the design premise (unquantified; DIRECTION.md "Why") is that most wall-clock time is idle human wait and only

@@ -332,7 +332,7 @@ NUMERIC.update({("kit-gated-run", "--timeout"): _GATED, ("kit-gated-run", "--hoo
                 ("kit-gated-run", "--max-turns"): _GATED})
 # every OTHER valued flag of core.argv.SPECS must be classified here (new flag => this table fails until someone decides what it is)
 OTHER_KIND = {
-    "path": "--state-dir --config --org --team --project --cwd --task-file --log-dir --out --records --traces --prices --cases --root --workdir-root --workdir "
+    "path": "--state-dir --config --org --team --project --cwd --task-file --log-dir --checkpoint-dir --out --records --traces --prices --cases --root --workdir-root --workdir "
             "--brief --transcript-dir --state-file --report-path --mapping --dir --importers-dir --sources --state --generic-mapping --reasons --catalog --trace "
             "--record --calibration --scenario --template --upgrade --transcripts --extra-read-root --request --cli --prompt-file --plugin-dir",
     "enum": "--tier --sandbox --adapter --provider --model --profile --case --mode --exit-style --fail-mode --report --solver --only --suite --format --name --session-id "

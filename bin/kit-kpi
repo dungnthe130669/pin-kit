@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """kit-kpi --records DIR [--json] [--include-synthetic]   (KPIs from run records; read-only)
+kit-kpi --log-dir DIR --checkpoint-dir DIR [--json]   autonomy KPIs from decision logs (read-only; docs/autonomy/KPI.md)
+  exit 0: every goal verifies and no overreach; 1: overreach or an UNVERIFIED goal (the report is printed); 2: usage or unreadable input
 kit-kpi --records DIR --wait-report [--json]   (the avoidable waits - calendar_gate, human_gate - longest first; docs/TIME-AWARENESS.md)
 kit-kpi --state DIR [--sources PLUGIN.py] [--out FILE|-] [--outcome] [--selftest]
 State dir layout: reports/, briefs/, <name>.json. PLUGIN.py defines make_sources() (see core/kpi.py); omitted = no
@@ -51,7 +53,37 @@ def selftest():
     print("selftest OK")
 
 
+def autonomy(a):
+    import errno
+    from core import autonomy_kpi
+    def fail(text):
+        print("kit-kpi: " + text, file=sys.stderr); return 2
+    if "--log-dir" not in a:
+        return fail("--checkpoint-dir needs --log-dir DIR")
+    for f in ("--records", "--state", "--sources", "--out", "--include-synthetic", "--outcome", "--selftest", "--wait-report"):
+        if f in a:
+            return fail("--log-dir does not combine with " + f)
+    if "--checkpoint-dir" not in a:                  # without it no goal can be verified
+        return fail("--log-dir needs --checkpoint-dir DIR")
+    try:
+        report = autonomy_kpi.compute(a[a.index("--log-dir") + 1], a[a.index("--checkpoint-dir") + 1])
+        if not report["goals"]:
+            return fail("no goals in log directory")
+        print(json.dumps(report, indent=1, sort_keys=True) if "--json" in a else autonomy_kpi.render_text(report))
+        return autonomy_kpi.exit_code(report)
+    except autonomy_kpi.Malformed as e:
+        return fail("%s: malformed %s line %d" % (e.goal_id, e.which, e.line_no))
+    except autonomy_kpi.Unreadable as e:
+        return fail("%s: unreadable (%s)" % (e.goal_id, e.code))
+    except OSError as e:
+        return fail("log directory unreadable (%s)" % errno.errorcode.get(e.errno, "EIO"))
+    except Exception as e:                           # noqa: BLE001 - a damaged record must not end in a traceback
+        return fail("internal error (%s)" % type(e).__name__)
+
+
 def main(a):
+    if "--log-dir" in a or "--checkpoint-dir" in a:
+        return autonomy(a)
     if "--selftest" in a:
         selftest(); return 0
     if "--records" in a:
